@@ -318,8 +318,35 @@ Clustering: `2026-11-20T12:05:25.282Z:b800fc80-...` — это `(event_time, eve
 SSTable — неизменяемый файл: каждый flush/compaction создаёт новый `Data.db`, старый не меняется. Обновления и удаления — это новые SSTable + tombstone-маркеры, физически они удаляются при compaction. Partition key, clustering и порядок строк в `dump-data` совпадают со схемой таблицы.
 
 # 7-нагрузочный-эксперимент
-### Методика
 
+## 1. Методика
+Цель — поиск зоны насыщения системы (точки, где рост параллельных запросов перестаёт давать прирост throughput). Использована закрытая модель нагрузки в **Grafana k6**.
+
+- **Сценарии:** `write` (POST запись) и `read` (GET история, `size=20`).
+- **Профиль:** Ramp-up (1 → 25 VU), по 60 с измерения на ступень.
+- **Окружение:** end-to-end (HTTP + Spring Boot + CouchDB + ScyllaDB).
+
+## 2. Запуск
+Требуется `k6` и Python.
+установка k6:
+```powershell
+winget install k6 --source winget
+```
+Запуск тестов
+```powershell
+k6 run -e SCENARIO=write --out csv=scylla-benchmark-results.csv scylla-benchmark.js
+k6 run -e SCENARIO=read --out csv=scylla-benchmark-results-read.csv scylla-benchmark.js
+```
+Генерация сводки в CSV
+```powershell
+python summarize_k6.py scylla-benchmark-results.csv write
+python summarize_k6.py scylla-benchmark-results-read.csv read
+```
+Построение графиков 
+```powershell
+python plot_k6.py scylla-benchmark-summary-write.csv write
+python plot_k6.py scylla-benchmark-summary-read.csv read
+```
 Нагрузка — end-to-end через HTTP: `POST /api/events/{ObjectId}/views`.
 Скрипт: `scylla-benchmark.ps1`. Параметры: `-Requests 500 -Warmup 20`.
 
@@ -328,19 +355,37 @@ SSTable — неизменяемый файл: каждый flush/compaction с�
 - **Метрики**: throughput (успешные / длительность), average latency, p95, availability.
 
 > Важно: эндпоинт `/views` пишет в **CouchDB + Scylla** (`eventRepository.saveWithRevision` + `actionService.log`),
-> поэтому метрики — **end-to-end по приложению**, а не «чистая Scylla». Узкое место — CouchDB и HTTP-слой.
+> поэтому метрики — **end-to-end по приложению**
 
 ### Результаты
-| Запросов | Throughput, оп/с | Ср. задержка, мс | P95, мс | Доступность, % |
+
+
+| Параллельных запросов (VU) | Запись: Пропускная способность (оп/с) | Запись: Задержка p95 (мс) | Чтение: Пропускная способность (оп/с) | Чтение: Задержка p95 (мс) |
 |---:|---:|---:|---:|---:|
-| 10  | 6,433 | 155,407 | 170,756 | 100 |
-| 100 | 6,355 | 157,340 | 203,603 | 100 |
-| 500 | 6,571 | 152,182 | 186,721 | 100 |
+| 1  | 13.5 | 113 | 11.8 | 111 |
+| 2  | 23.2 | 115 | 22.4 | 110 |
+| 3  | 36.5 | 118 | 33.3 | 114 |
+| 5  | 53.3 | 215 | 54.5 | 134 |
+| 10 | 61.0 | 308 | 81.5 | 195 |
+| 15 | 75.5 | 372 | 84.5 | 297 |
+| 20 | **87.6** | 414 | **88.0** | 401 |
+| 25 | 79.6 | 529 | 84.6 | 483 |
 
 
-### Выводы
 
-- При трёх живых узлах доступность 100% у обоих CL — отказ узла не моделировался (это эксперимент B).
-- **ALL** ожидаемо медленнее **QUORUM** по throughput: координатор ждёт 3 подтверждения вместо 2.
-- Метрики **end-to-end** (HTTP + CouchDB + Scylla), поэтому абсолютные значения throughput ниже, чем у чистой Scylla; для сравнения CL важна **относительная** разница.
-- P95 на 500 запросах стабилен; на 100 — шумный (учтено warm-up и объёмом).
+*Уровень ошибок на всех ступенях — 0%.*
+**Сценарий записи (write):**
+![График Write](zconcurrency%20testing/plot-write.png)
+
+**Сценарий чтения (read):**
+![График Read](zconcurrency%20testing/plot-read.png)
+
+## Выводы
+- Зона насыщения: VU ≈ 10–15. После этого прирост throughput < 10%, а p95 растёт в 1.5–2 раза.
+
+- Пик производительности: VU = 20 (Write: 87.6 ops/s, Read: 88.0 ops/s). При VU = 25 throughput падает, p95 взлетает до 529 мс — система перегружена.
+
+- Нет отказов: 0% ошибок на всём диапазоне (плавная деградация).
+
+- Узкое место: Оба сценария упираются в одинаковый потолок (~88 ops/s). Следовательно, bottleneck находится в слое приложения (Spring/CouchDB), а не в ScyllaDB (чистая Scylla в п.4 давала 600–1800 ops/s).
+- При увеличении нагрузки до 25 VU система не выдаёт ошибок, а плавно деградирует: throughput падает, p95 растёт до 529 мс. Узким местом выступает HTTP-слой (Spring Boot + CouchDB), который ставит запросы в очередь, не давая им «дойти» до ScyllaDB в объёме, достаточном для её перегрузки.
