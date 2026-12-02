@@ -58,11 +58,7 @@ public class ActionHistoryController {
         return Map.of("scyllaAvailable", service.available());
     }
 
-    /**
-     * Бенчмарк-эндпоинт: пишет N событий через тот же ScyllaActionService.record(...),
-     * что и обычная работа приложения. objectHash считается в Java (Math.floorMod),
-     * поэтому запись и чтение гарантированно попадают в одну партицию.
-     */
+
     @PostMapping("/benchmark")
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> benchmark(@RequestParam String objectId,
@@ -80,4 +76,9 @@ public class ActionHistoryController {
                 "throughputOpsPerSec", elapsedMs == 0 ? safeCount : (safeCount * 1000L / elapsedMs)
         );
     }
+    /**
+     * Бенчмарк-эндпоинт: пишет N событий через тот же ScyllaActionService.record(...),
+     * что и обычная работа приложения. objectHash считается в Java (Math.floorMod),
+     * поэтому запись и чтение гарантированно попадают в одну партицию.
+     */
 }

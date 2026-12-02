@@ -193,6 +193,7 @@
         <button id="nav-orders" onclick="showSection('orders', this)">Мои заказы</button>
         <button id="nav-temp" onclick="showSection('temp', this)">Временные заявки</button>
         <button id="nav-stats" onclick="showSection('stats', this)" hidden>Статистика</button>
+        <button id="nav-history" onclick="showSection('history', this)" hidden>Журнал</button>
         <button onclick="showSection('settings', this)">Настройки</button>
     </nav>
     <main>
@@ -353,6 +354,51 @@
                 </table>
             </div>
         </div>
+        <!-- HISTORY -->
+        <div id="history" class="section">
+            <div class="card">
+                <div class="card-header">
+                    <h2>Журнал действий по объекту</h2>
+                    <button class="btn btn-primary" onclick="loadHistory()">Обновить</button>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="history-object">Объект (ID книги)</label>
+                        <input id="history-object" placeholder="например, test-obj-001" />
+                    </div>
+                    <div class="form-group">
+                        <label for="history-from">С</label>
+                        <input id="history-from" type="datetime-local" />
+                    </div>
+                    <div class="form-group">
+                        <label for="history-to">По</label>
+                        <input id="history-to" type="datetime-local" />
+                    </div>
+                    <button class="btn btn-primary" onclick="loadHistory()">Показать</button>
+                </div>
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Время</th>
+                        <th>Пользователь</th>
+                        <th>Действие</th>
+                        <th>ID события</th>
+                    </tr>
+                    </thead>
+                    <tbody id="history-body"></tbody>
+                </table>
+                <div class="pagination">
+                    <button class="btn btn-primary btn-sm" id="history-prev" onclick="changeHistoryPage(-1)">‹ Пред</button>
+                    <span id="history-page-info" class="page-info"></span>
+                    <button class="btn btn-primary btn-sm" id="history-next" onclick="changeHistoryPage(1)">След ›</button>
+                    <select id="history-page-size" onchange="changeHistoryPageSize()">
+                        <option value="10">10 на странице</option>
+                        <option value="20">20 на странице</option>
+                        <option value="50">50 на странице</option>
+                    </select>
+                </div>
+            </div>
+        </div>
 
         <!-- GLOBAL STATISTICS -->
         <div id="stats" class="section">
@@ -446,6 +492,7 @@
         if (id === 'orders') loadOrders();
         if (id === 'temp') loadTempRequests();
         if (id === 'stats') loadGlobalStatistics();
+        if (id === 'history') loadHistory();
         if (id === 'settings' && !isAdminUser()) loadStatistics();
     }
 
@@ -565,6 +612,7 @@
         document.querySelectorAll('.admin-only').forEach(el => { el.hidden = !admin; });
         document.querySelectorAll('.user-only').forEach(el => { el.hidden = admin; });
         document.getElementById('nav-stats').hidden = !admin;
+        document.getElementById('nav-history').hidden = !admin;
         document.getElementById('nav-orders').textContent = admin ? 'Выдачи' : 'Мои заказы';
         document.getElementById('orders-title').textContent = admin ? 'Выдачи и заявки' : 'Мои заказы';
         document.getElementById('set-name').textContent = user.displayName || user.userId;
@@ -1146,6 +1194,69 @@
     async function deleteTempRequest(id) {
         await api(`/api/temp-requests/${id}`, { method: 'DELETE' });
         loadTempRequests();
+    }
+    // --- HISTORY ---
+    const historyState = { objectId: '', from: '', to: '', page: 0, size: 10 };
+    let historyCache = [];
+
+    async function loadHistory() {
+        const objectId = document.getElementById('history-object').value.trim();
+        const from = document.getElementById('history-from').value;
+        const to = document.getElementById('history-to').value;
+        if (!objectId) { alert('Укажите ID объекта'); return; }
+
+        // datetime-local → ISO с Z (UTC)
+        const fromIso = from ? new Date(from).toISOString()
+            : new Date(Date.now() - 86400000).toISOString();
+        const toIso = to ? new Date(to).toISOString()
+            : new Date().toISOString();
+
+        historyState.objectId = objectId;
+        historyState.from = fromIso;
+        historyState.to = toIso;
+
+        const url = `/api/action-history/object/${encodeURIComponent(objectId)}` +
+            `?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}` +
+            `&page=${historyState.page}&size=${historyState.size}`;
+
+        const tbody = document.getElementById('history-body');
+        tbody.innerHTML = `<tr><td colspan="4" class="empty">Загрузка...</td></tr>`;
+
+        try {
+            historyCache = await api(url);
+        } catch (error) {
+            tbody.innerHTML = `<tr><td colspan="4" class="empty">Ошибка: ${esc(error.message)}</td></tr>`;
+            return;
+        }
+
+        if (!historyCache.length) {
+            tbody.innerHTML = `<tr><td colspan="4" class="empty">Событий не найдено</td></tr>`;
+        } else {
+            tbody.innerHTML = historyCache.map(e => `
+                <tr>
+                    <td><small>${new Date(e.eventTime).toLocaleString('ru-RU')}</small></td>
+                    <td>${esc(e.userId)}</td>
+                    <td><span class="badge badge-confirmed">${esc(e.action)}</span></td>
+                    <td><small>${esc(e.eventId.slice(0,8))}</small></td>
+                </tr>
+            `).join('');
+        }
+
+        document.getElementById('history-page-info').textContent =
+            `Страница ${historyState.page + 1} · показано ${historyCache.length}`;
+        document.getElementById('history-prev').disabled = historyState.page <= 0;
+        document.getElementById('history-next').disabled = historyCache.length < historyState.size;
+    }
+
+    function changeHistoryPage(delta) {
+        historyState.page = Math.max(0, historyState.page + delta);
+        loadHistory();
+    }
+
+    function changeHistoryPageSize() {
+        historyState.size = parseInt(document.getElementById('history-page-size').value, 10);
+        historyState.page = 0;
+        loadHistory();
     }
 
     // --- SETTINGS ---

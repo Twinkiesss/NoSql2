@@ -32,14 +32,7 @@ public class CouchDbActionService {
         doc.put("action", action);
         doc.put("eventId", eventId == null ? "" : eventId);
         doc.put("changedAt", LocalDateTime.now().toString());
-
-        // Сохраняем журнал в CouchDB.
-        couch.put(
-                "/" + couch.database() + "/" + doc.get("_id").asText(),
-                doc
-        );
-
-        // Дополнительно записываем действие в ScyllaDB.
+        couch.put("/" + couch.database() + "/" + doc.get("_id").asText(), doc);
         scylla.record(userId, action, eventId);
     }
 }
