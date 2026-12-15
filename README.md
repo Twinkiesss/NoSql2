@@ -491,3 +491,47 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 
 - Узкое место: Оба сценария упираются в одинаковый потолок (~88 ops/s). Следовательно, bottleneck находится в слое приложения (Spring/CouchDB), а не в ScyllaDB (чистая Scylla в п.4 давала 600–1800 ops/s).
 - При увеличении нагрузки до 25 VU система не выдаёт ошибок, а плавно деградирует: throughput падает, p95 растёт до 529 мс. Узким местом выступает HTTP-слой (Spring Boot + CouchDB), который ставит запросы в очередь, не давая им «дойти» до ScyllaDB в объёме, достаточном для её перегрузки.
+
+# Вариант №1633 — JanusGraph поверх существующего проекта
+
+## Что сделано
+- Сохранены PostgreSQL, CouchDB, etcd, ScyllaDB и все существующие API (лабораторные №1–3).
+- Удалён конфликт двух версий Cassandra Java Driver в pom.xml.
+- Добавлены зависимости: janusgraph-core, janusgraph-cql (CQL backend), tinkergraph-gremlin (GraphComputer).
+- JanusGraph хранит граф в существующем кластере ScyllaDB, отдельный keyspace `library_graph`.
+- Добавлена конфигурация JanusGraph (CQL backend, RF=3, QUORUM) и инициализация схемы.
+- Созданы типы вершин: User, Role, Permission, Event (+ BenchmarkNode).
+- Созданы типы рёбер: HAS_ROLE, INHERITS_ROLE, GRANTS_PERMISSION, CREATED_EVENT (+ BENCHMARK_LINK).
+- Создан composite index `byStableId` по свойству stableId (уникальный).
+- Реализована синхронизация графа из PostgreSQL (пользователи) и CouchDB (события, история действий).
+- Наследование прав: ADMIN → LIBRARIAN → USER (транзитивно).
+- Реализованы обходы на глубину 1 и 2, вычисление унаследованных прав.
+- Компоненты связности считаются через TinkerGraph + GraphComputer (connectedComponent).
+- Добавлены profile() для проверки индекса и benchmark глубокого обхода разреженного графа.
+- Автосинхронизация графа при старте приложения (janusgraph.sync-on-startup=true).
+
+## Новые REST-эндпоинты (/api/graph)
+- POST /sync — полная пересинхронизация (ADMIN)
+- GET /neighbors?vertexId=&depth=1|2 — обход соседей (ADMIN)
+- GET /users/{userId}/permissions — унаследованные права (владелец/ADMIN)
+- GET /components — компоненты связности (ADMIN)
+- GET /profile?vertexId= — профилирование индекса (ADMIN)
+- POST /benchmark/deep?vertices=&depth= — эксперимент с глубоким обходом (ADMIN)
+- GET /statistics — статистика графа (ADMIN)
+
+## Проверка
+1. mvn clean package -DskipTests
+2. docker compose up -d --build
+3. POST /api/graph/sync
+4. GET /api/graph/users/admin/permissions → все 6 прав
+5. GET /api/graph/users/<user>/permissions → EVENT_READ
+6. GET /api/graph/neighbors?vertexId=user:admin&depth=1|2
+7. GET /api/graph/components
+8. GET /api/graph/profile?vertexId=user:admin
+9. POST /api/graph/benchmark/deep?vertices=1000&depth=900 (5 замеров, среднее)
+
+## Ограничения
+- CouchDbEventRepository.findAll() ограничен 10 000 событий — нужна пагинация при большем объёме.
+- LIBRARIAN — промежуточная роль наследования в графе, не добавлена в enum UserRole.
+- JanusGraph 1.2.0 официально тестировался со ScyllaDB 6.2.0; в проекте 5.4.4 — совместимость подтвердить запуском.
+- Полная пересборка графа подходит для учебного проекта; для больших объёмов — инкрементальная синхронизация.
