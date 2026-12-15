@@ -1,5 +1,19 @@
-﻿target/
+﻿# Сборка Maven
+target/
 *.class
 *.jar
+*.war
+
+# IDE
 .idea/
 *.iml
+.vscode/
+
+# Логи и временные файлы
+*.log
+*.tmp
+.lastUpdated
+
+# Локальные данные/БД (если есть)
+data/
+*.db
