@@ -93,6 +93,67 @@ public class CouchDbClient {
         return post("/" + database + "/_find", body);
     }
 
+    /**
+     * Reads all matching documents using Mango bookmark pagination (with skip fallback).
+     * Avoids the hard 10 000 document limit of a single _find request.
+     */
+    public java.util.List<JsonNode> findAll(
+            Map<String, Object> selector,
+            java.util.List<Map<String, String>> sort,
+            int pageSize
+    ) {
+        int safePageSize = Math.max(1, Math.min(1000, pageSize));
+        java.util.List<JsonNode> documents = new java.util.ArrayList<>();
+        java.util.Set<String> seenIds = new java.util.HashSet<>();
+
+        String bookmark = null;
+        int skip = 0;
+
+        while (true) {
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("selector", selector);
+            if (sort != null && !sort.isEmpty()) {
+                body.put("sort", sort);
+            }
+            body.put("limit", safePageSize);
+
+            if (bookmark != null && !bookmark.isBlank()) {
+                body.put("bookmark", bookmark);
+            } else if (skip > 0) {
+                body.put("skip", skip);
+            }
+
+            JsonNode page = post("/" + database + "/_find", body);
+            JsonNode docs = page.path("docs");
+            int pageCount = docs.size();
+            int added = 0;
+
+            for (JsonNode document : docs) {
+                String id = document.path("_id").asText("");
+                if (id.isBlank() || seenIds.add(id)) {
+                    documents.add(document);
+                    added++;
+                }
+            }
+
+            if (pageCount < safePageSize || added == 0) {
+                break;
+            }
+
+            String nextBookmark = page.path("bookmark").asText("");
+            if (!nextBookmark.isBlank()) {
+                if (nextBookmark.equals(bookmark)) {
+                    break;
+                }
+                bookmark = nextBookmark;
+            } else {
+                skip += pageCount;
+            }
+        }
+
+        return documents;
+    }
+
     public JsonNode view(String designDoc, String viewName, Map<String, String> params) {
         return client.get().uri(builder -> {
             builder.path("/{database}/_design/{design}/_view/{view}");

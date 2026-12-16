@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import ru.library.event.exception.EventNotFoundException;
+import ru.library.event.exception.GraphUnavailableException;
 import ru.library.event.exception.InvalidOrderStateException;
 import ru.library.event.exception.NoAvailableCopiesException;
 import ru.library.event.exception.OrderNotFoundException;
@@ -90,6 +91,12 @@ public class GlobalExceptionHandler {
                 .map(error -> error.getDefaultMessage())
                 .orElse("Invalid request");
         return response(HttpStatus.BAD_REQUEST, message);
+    }
+
+    @ExceptionHandler(GraphUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleGraphUnavailable(GraphUnavailableException ex) {
+        log.warn("Graph backend unavailable: {}", ex.getMessage());
+        return response(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
     @ExceptionHandler(RuntimeException.class)

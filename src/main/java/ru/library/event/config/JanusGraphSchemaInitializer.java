@@ -1,6 +1,8 @@
 package ru.library.event.config;
 
+import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
+import org.janusgraph.core.Cardinality;
 import org.janusgraph.core.JanusGraph;
 import org.janusgraph.core.Multiplicity;
 import org.janusgraph.core.PropertyKey;
@@ -9,27 +11,20 @@ import org.janusgraph.core.schema.JanusGraphManagement;
 import org.janusgraph.core.schema.SchemaAction;
 import org.janusgraph.core.schema.SchemaStatus;
 import org.janusgraph.graphdb.database.management.ManagementSystem;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 @Component
-public class JanusGraphSchemaInitializer implements ApplicationRunner {
+public class JanusGraphSchemaInitializer {
 
-    private final JanusGraph graph;
+    private static final List<String> INDEX_NAMES = List.of(
+            "byStableId",
+            "byEdgeStableId",
+            "byBenchmarkRunId"
+    );
 
-    public JanusGraphSchemaInitializer(JanusGraph graph) {
-        this.graph = graph;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        initializeSchema();
-    }
-
-    public synchronized void initializeSchema() {
-        boolean indexCreated = false;
-
+    public synchronized void initializeSchema(JanusGraph graph) {
         JanusGraphManagement management = graph.openManagement();
 
         try {
@@ -58,15 +53,28 @@ public class JanusGraphSchemaInitializer implements ApplicationRunner {
             createEdgeLabel(management, "CREATED_EVENT");
             createEdgeLabel(management, "BENCHMARK_LINK");
 
-            if (management.getGraphIndex("byStableId") == null) {
-                PropertyKey stableId = management.getPropertyKey("stableId");
+            PropertyKey stableId = management.getPropertyKey("stableId");
 
+            if (management.getGraphIndex("byStableId") == null) {
                 management.buildIndex("byStableId", Vertex.class)
                         .addKey(stableId)
                         .unique()
                         .buildCompositeIndex();
+            }
 
-                indexCreated = true;
+            if (management.getGraphIndex("byEdgeStableId") == null) {
+                management.buildIndex("byEdgeStableId", Edge.class)
+                        .addKey(stableId)
+                        .unique()
+                        .buildCompositeIndex();
+            }
+
+            if (management.getGraphIndex("byBenchmarkRunId") == null) {
+                PropertyKey benchmarkRunId = management.getPropertyKey("benchmarkRunId");
+
+                management.buildIndex("byBenchmarkRunId", Vertex.class)
+                        .addKey(benchmarkRunId)
+                        .buildCompositeIndex();
             }
 
             management.commit();
@@ -82,42 +90,79 @@ public class JanusGraphSchemaInitializer implements ApplicationRunner {
             );
         }
 
-        if (indexCreated) {
+        // On every startup verify that all schema indexes are enabled. This recovers
+        // from crashes that happened after index creation but before REINDEX/ENABLED.
+        for (String indexName : INDEX_NAMES) {
+            ensureIndexEnabled(graph, indexName);
+        }
+    }
+
+    private void ensureIndexEnabled(JanusGraph graph, String indexName) {
+        if (isIndexEnabled(graph, indexName)) {
+            return;
+        }
+
+        try {
+            ManagementSystem.awaitGraphIndexStatus(graph, indexName)
+                    .status(SchemaStatus.REGISTERED)
+                    .call();
+
+            JanusGraphManagement management = graph.openManagement();
+
             try {
-                ManagementSystem.awaitGraphIndexStatus(graph, "byStableId")
-                        .status(SchemaStatus.REGISTERED)
-                        .call();
-
-                JanusGraphManagement indexManagement = graph.openManagement();
-
-                try {
-                    JanusGraphIndex index =
-                            indexManagement.getGraphIndex("byStableId");
-
-                    indexManagement.updateIndex(
-                            index,
-                            SchemaAction.REINDEX
-                    ).get();
-
-                    indexManagement.commit();
-
-                } catch (Exception exception) {
-                    if (indexManagement.isOpen()) {
-                        indexManagement.rollback();
-                    }
-
-                    throw exception;
+                JanusGraphIndex index = management.getGraphIndex(indexName);
+                if (index == null) {
+                    return;
                 }
 
-                ManagementSystem.awaitGraphIndexStatus(graph, "byStableId")
-                        .status(SchemaStatus.ENABLED)
-                        .call();
+                boolean enabled = true;
+                for (PropertyKey key : index.getFieldKeys()) {
+                    if (index.getIndexStatus(key) != SchemaStatus.ENABLED) {
+                        enabled = false;
+                        break;
+                    }
+                }
 
+                if (!enabled) {
+                    management.updateIndex(index, SchemaAction.REINDEX).get();
+                    management.commit();
+                } else {
+                    management.rollback();
+                }
             } catch (Exception exception) {
-                throw new IllegalStateException(
-                        "Cannot build or enable JanusGraph composite index",
-                        exception
-                );
+                if (management.isOpen()) {
+                    management.rollback();
+                }
+                throw exception;
+            }
+
+            ManagementSystem.awaitGraphIndexStatus(graph, indexName)
+                    .status(SchemaStatus.ENABLED)
+                    .call();
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Cannot enable JanusGraph index " + indexName,
+                    exception
+            );
+        }
+    }
+
+    private boolean isIndexEnabled(JanusGraph graph, String indexName) {
+        JanusGraphManagement management = graph.openManagement();
+        try {
+            JanusGraphIndex index = management.getGraphIndex(indexName);
+            if (index == null) {
+                return false;
+            }
+            for (PropertyKey key : index.getFieldKeys()) {
+                if (index.getIndexStatus(key) != SchemaStatus.ENABLED) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            if (management.isOpen()) {
+                management.rollback();
             }
         }
     }
@@ -130,6 +175,7 @@ public class JanusGraphSchemaInitializer implements ApplicationRunner {
         if (management.getPropertyKey(name) == null) {
             management.makePropertyKey(name)
                     .dataType(type)
+                    .cardinality(Cardinality.SINGLE)
                     .make();
         }
     }
