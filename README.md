@@ -535,3 +535,174 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 - LIBRARIAN — промежуточная роль наследования в графе, не добавлена в enum UserRole.
 - JanusGraph 1.2.0 официально тестировался со ScyllaDB 6.2.0; в проекте 5.4.4 — совместимость подтвердить запуском.
 - Полная пересборка графа подходит для учебного проекта; для больших объёмов — инкрементальная синхронизация.
+
+---
+
+# Подробная сводка по графовой части (JanusGraph)
+
+## 1. Место графа в архитектуре
+
+Граф — **производная проекция**, а не первичное хранилище. Источники истины остаются прежними:
+
+- PostgreSQL — пользователи (`UserAccount`), их роли и настройки;
+- CouchDB — события/книги (`type=event`) и журнал действий (`type=action`);
+- Etcd — временные заявки;
+- ScyllaDB (keyspace `library_events`) — журнал действий лабораторной №3.
+
+JanusGraph хранит только графовую проекцию в **том же кластере ScyllaDB**, но в отдельном keyspace `library_graph`. CRUD-сервисы лабораторных №1–№3 не переписывались на граф: они по-прежнему работают с PostgreSQL/CouchDB/Etcd/ScyllaDB, а граф обновляется отдельной синхронизацией.
+
+Запуск и конфигурация графа:
+
+- бин `JanusGraph` создаётся в `JanusGraphConfiguration` с бэкендом `storage.backend=cql`;
+- параметры подключения задаются переменными окружения `JANUSGRAPH_STORAGE_HOSTNAME`, `JANUSGRAPH_STORAGE_PORT`, `JANUSGRAPH_DATACENTER`, `JANUSGRAPH_KEYSPACE`, `JANUSGRAPH_REPLICATION_FACTOR`, `JANUSGRAPH_READ_CONSISTENCY`, `JANUSGRAPH_WRITE_CONSISTENCY`;
+- при старте приложения `JanusGraphSchemaInitializer` создаёт property keys, vertex labels, edge labels и индекс;
+- после готовности приложения `GraphProjectionStartup` при `janusgraph.sync-on-startup=true` (по умолчанию) выполняет полную пересборку проекции. Ошибка синхронизации логируется, но не отключает остальные API.
+
+## 2. Схема графа
+
+### Типы вершин
+
+| Label | Смысл | Основные свойства | Пример `stableId` |
+|---|---|---|---|
+| `User` | пользователь приложения | `stableId`, `sourceId`, `name`, `roleName`, `createdAt` | `user:admin` |
+| `Role` | роль в иерархии прав | `stableId`, `code`, `name` | `role:ADMIN` |
+| `Permission` | атомарное право | `stableId`, `code`, `name` | `permission:EVENT_READ` |
+| `Event` | книга/событие из CouchDB | `stableId`, `sourceId`, `title`, `author`, `category`, `availableCopies`, `schemaVersion`, `createdAt` | `event:<uuid>` |
+| `BenchmarkNode` | временная вершина эксперимента | `stableId`, `benchmarkRunId` | `benchmark:<runId>:<i>` |
+
+`BenchmarkNode` — служебный тип для нагрузочного эксперимента; он не является бизнес-сущностью и удаляется после прогона.
+
+### Типы направленных рёбер
+
+| Label | Направление | Смысл | Свойства |
+|---|---|---|---|
+| `HAS_ROLE` | `User → Role` | назначение роли пользователю | `stableId` |
+| `INHERITS_ROLE` | `Role → Role` | наследование прав: `ADMIN → LIBRARIAN → USER` | `stableId` |
+| `GRANTS_PERMISSION` | `Role → Permission` | прямое право роли | `stableId` |
+| `CREATED_EVENT` | `User → Event` | пользователь создал книгу (из `CREATE`-действия CouchDB) | `stableId` |
+| `BENCHMARK_LINK` | `BenchmarkNode → BenchmarkNode` | цепочка для эксперимента с глубоким обходом | `stableId` |
+
+Стабильные идентификаторы вершин хранятся в свойстве `stableId`; для него создан уникальный **composite index** `byStableId` (`buildCompositeIndex()`, `.unique()`). Это позволяет искать стартовую вершину через индекс без full scan (`g.V().has('stableId', ...)`). У рёбер также есть детерминированное свойство `stableId` (`has-role:...`, `inherits:...`, `grants:...`, `created-event:...`), однако отдельный индекс/уникальность для рёбер не создавались. Property keys и labels объявлены в схеме, но без строгих property constraints на уровне label.
+
+## 3. Синхронизация и сверка
+
+Текущая реализация (`GraphProjectionService.synchronize()`) выполняет **полную пересборку**:
+
+1. Читает всех пользователей из PostgreSQL (`userRepository.findAll()`).
+2. Читает все события из CouchDB (`CouchDbEventRepository.findAll()`, ограничение выборки — 10 000 документов).
+3. Читает до 10 000 документов действий `type=action` из CouchDB.
+4. В одной транзакции JanusGraph удаляет все вершины (`g.V().drop()`), затем:
+   - создаёт роли `USER`, `LIBRARIAN`, `ADMIN`;
+   - создаёт права `EVENT_READ`, `EVENT_CREATE`, `EVENT_UPDATE`, `EVENT_DELETE`, `USER_MANAGE`, `ROLE_MANAGE`;
+   - создаёт вершины `User` и рёбра `HAS_ROLE` (неизвестная роль подменяется на `USER`);
+   - создаёт вершины `Event`;
+   - создаёт цепочку `ADMIN -INHERITS_ROLE→ LIBRARIAN -INHERITS_ROLE→ USER`;
+   - создаёт `GRANTS_PERMISSION`;
+   - по действиям `CREATE` создаёт `CREATED_EVENT` (только если пользователь и событие ещё существуют; дубли отсекаются по `stableId` ребра);
+5. Делает `commit()` и возвращает сводку: количество исходных пользователей/событий/действий, количество вершин и рёбер в графе, число созданных связей `CREATED_EVENT`.
+
+Запуск синхронизации:
+
+```powershell
+# полная пересборка вручную (ADMIN, HTTP Basic)
+curl.exe -u admin:admin123 -X POST http://localhost:8081/api/graph/sync
+```
+
+Ответ содержит поля `status`, `synchronizedAt`, `sourceUsers`, `sourceEvents`, `sourceActions`, `vertices`, `edges`, `createdEventRelations`, `storageBackend`, `graphDatabase`.
+
+Важно понимать фактическое поведение:
+
+- это именно полная пересборка, а не инкрементальная синхронизация и не отчёт о расхождениях;
+- изменения пользователей/книг не попадают в граф автоматически после CRUD-операций — нужен вызов `/api/graph/sync` или перезапуск приложения с `janusgraph.sync-on-startup=true`;
+- endpoint не возвращает diff «чего не хватает в графе / что лишнее в графе»; для полноценной сверки нужен отдельный read-only отчёт (сравнение `stableId`/свойств/рёбер источника и графа) и инкрементальное применение изменений через upsert по `stableId`.
+
+## 4. Наследование прав и обходы
+
+Права роли определяются транзитивно: пользователь получает права всех ролей, достижимых по `HAS_ROLE`, затем по `INHERITS_ROLE`, и права, выданные через `GRANTS_PERMISSION`. Например:
+
+- `USER`: `EVENT_READ`;
+- `LIBRARIAN`: `EVENT_CREATE`, `EVENT_UPDATE`, `EVENT_READ` (через наследование `USER`);
+- `ADMIN`: все 6 прав (через наследование `LIBRARIAN`/`USER` и собственные `EVENT_DELETE`, `USER_MANAGE`, `ROLE_MANAGE`).
+
+Обходы реализованы на Gremlin в `GraphQueryService`:
+
+- **Соседи на глубине 1 и 2** — `neighbors(stableId, depth)`: старт ищется через `g.V().has('stableId', stableId)`, затем `repeat(both().simplePath()).emit().times(depth).path()`. `both()` обходит рёбра в обе стороны, `simplePath()` защищает от циклов, `emit()` выдаёт вершины на каждом шаге, в ответе для каждой вершины остаётся минимальная достижимая глубина (`depth=1|2`). Направление рёбер при этом не различается — возвращаются все соседи.
+- **Унаследованные права** — `effectivePermissions(userId)`: обход `HAS_ROLE`, затем `repeat(out('INHERITS_ROLE').simplePath()).emit().times(10)` и выборка `out('GRANTS_PERMISSION').values('code')`; ограничение в 10 шагов защищает от зацикливания, но при более длинной цепочке наследования обрежет её.
+- **Компоненты связности** — `connectedComponents()`: вершины и рёбра читаются из JanusGraph и копируются в in-memory `TinkerGraph`, после чего запускается `graph.traversal().withComputer().V().connectedComponent()`. Это локальный TinkerGraphComputer, а не распределённый GraphComputer поверх JanusGraph: для учебного графа работает, но требует O(V+E) памяти и времени на копирование всего графа.
+- **Профилирование** — `profile(stableId)`: выполняет `g.V().has('stableId', stableId).both().profile()` и возвращает строку метрик `TraversalMetrics`. Индекс `byStableId` должен быть виден в профиле шага поиска вершины.
+
+## 5. REST API графа
+
+Все endpoints начинаются с `/api/graph`. Для административных операций нужна роль `ADMIN` (HTTP Basic, например `admin:admin123`).
+
+| Метод и URL | Доступ | Назначение |
+|---|---|---|
+| `POST /api/graph/sync` | ADMIN | Полная пересборка проекции из PostgreSQL/CouchDB |
+| `GET /api/graph/neighbors?vertexId=user:admin&depth=1\|2` | ADMIN | Соседи на глубине 1 или 2 (параметр называется `vertexId`, фактически принимает `stableId`) |
+| `GET /api/graph/users/{userId}/permissions` | ADMIN или сам пользователь | Унаследованные права пользователя (список кодов, отсортирован) |
+| `GET /api/graph/components` | ADMIN | Компоненты связности через TinkerPop GraphComputer |
+| `GET /api/graph/profile?vertexId=user:admin` | ADMIN | `profile()` обхода соседей и проверка использования индекса |
+| `POST /api/graph/benchmark/deep?vertices=1000&depth=900` | ADMIN | Эксперимент с глубоким обходом разреженного графа |
+| `GET /api/graph/statistics` | ADMIN | Количество вершин и рёбер, имена backend/database |
+
+Пример проверки:
+
+```powershell
+curl.exe -u admin:admin123 -X POST http://localhost:8081/api/graph/sync
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/users/admin/permissions"
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/neighbors?vertexId=user:admin&depth=2"
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/components"
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/profile?vertexId=user:admin"
+curl.exe -u admin:admin123 -X POST "http://localhost:8081/api/graph/benchmark/deep?vertices=1000&depth=900"
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/statistics"
+```
+
+Ожидаемый результат для демо-данных: `admin` имеет все 6 прав, обычный пользователь — `EVENT_READ`, `/neighbors` возвращает вершины с полями `stableId`, `label`, `name`/`title`/`code`, `depth`.
+
+## 6. Настройки ScyllaDB и согласованности
+
+JanusGraph использует CQL-бэкенд и keyspace `library_graph` в кластере ScyllaDB из лабораторной №3 (RF=3, `datacenter1`). В `docker-compose.yml` для приложения заданы:
+
+- `JANUSGRAPH_REPLICATION_FACTOR=3`;
+- `JANUSGRAPH_READ_CONSISTENCY=QUORUM`;
+- `JANUSGRAPH_WRITE_CONSISTENCY=QUORUM`;
+- `JANUSGRAPH_STORAGE_HOSTNAME=scylla1`.
+
+Обоснование **QUORUM** при RF=3: запись подтверждается 2 из 3 реплик, чтение — тоже 2 из 3; выполняется `W + R = 4 > 3`, поэтому чтение после успешной записи видит актуальные данные. QUORUM сохраняет доступность при отказе одного узла (что проверялось в лабораторной №3 про hinted handoff), в отличие от `ALL`, который при RF=3 требует все три реплики и при отказе узла теряет доступность. Для производной проекции это разумный компромисс между согласованностью и отказоустойчивостью; при нескольких дата-центрах следовало бы использовать `LOCAL_QUORUM`.
+
+Ограничения текущей конфигурации:
+
+- в `JanusGraphConfiguration` указана стратегия репликации `SimpleStrategy`, хотя задан `storage.cql.local-datacenter=datacenter1`; для явного соответствия кластеру ScyllaDB лучше использовать `NetworkTopologyStrategy` с `datacenter1:3` (или заранее создать keyspace с такой стратегией);
+- указан один контактный узел `scylla1`; для устойчивости к отказу этого узла при старте лучше перечислить `scylla1,scylla2,scylla3`;
+- compatibility JanusGraph 1.2.0 с ScyllaDB 5.4.4 требует проверки запуском (официально заявлена совместимость с более новой версией ScyllaDB).
+
+## 7. Эксперимент с глубоким обходом
+
+`POST /api/graph/benchmark/deep?vertices=N&depth=D`:
+
+1. Ограничивает параметры: `vertices` от 2 до 5000, `depth` от 1 до 1000.
+2. Создаёт во временной транзакции `N` вершин `BenchmarkNode` и цепочку из `N-1` рёбер `BENCHMARK_LINK` (разреженный граф степени ~2 с уникальным `runId`).
+3. После `commit()` измеряет время Gremlin-обхода `repeat(outE('BENCHMARK_LINK').inV()).emit().times(depth).path()`.
+4. Возвращает `createdVertices`, `createdEdges`, `requestedDepth`, `processedVertices`, `processedEdges`, `elapsedMs`, `verticesPerSecond`.
+5. В `finally` удаляет вершины с `benchmarkRunId=runId` и делает отдельный `commit()`.
+
+Что важно для корректной интерпретации результатов:
+
+- endpoint возвращает **один замер** на вызов; для эксперимента следует делать несколько прогонов и фиксировать медиану/среднее/p95 отдельно;
+- обход использует `.path()` и `emit()` на каждом шаге, поэтому для длинной цепочки материализует все промежуточные пути (объём памяти растёт как O(depth²)); количество обработанных вершин/рёбер считается после обхода по всем путям;
+- `processedVertices`/`processedEdges` — число уникальных элементов, встретившихся в путях, а не число обращений к ScyllaDB;
+- временные `BenchmarkNode` находятся в том же графе, что и проекция, и удаляются только после успешного завершения; на время эксперимента они могут попадать в `/statistics` и `/components`.
+
+Для улучшения эксперимента стоит убрать `.path()` из горячего измерения, считать вершины/рёбра через `sideEffect`-счётчики или `count()` на шаге обхода, выполнять прогрев и несколько замеров, а временный граф изолировать или чистить по индексу `benchmarkRunId`.
+
+## 8. Ограничения и что стоит доработать
+
+- **docker-compose.yml**: в текущем состоянии файл содержит только сервис `app` без секции `services` и без определения PostgreSQL, Etcd, CouchDB и трёх узлов ScyllaDB (и volumes). Для полноценного запуска всех лабораторных нужно восстановить определения сервисов из предыдущих версий и оставить в `app` только добавленные `JANUSGRAPH_*` переменные.
+- **Сверка-отчёт**: реализована полная пересборка, но нет отдельного reconciliation-отчёта (missing/extra/mismatched вершины и рёбра) и инкрементальной синхронизации; для настоящей сверки нужен read-only endpoint сравнения и upsert по `stableId` вместо `V().drop()`.
+- **Транзакции JanusGraph**: read-запросы `GraphQueryService` и счётчики после синхронизации не закрывают транзакцию (`graph.tx().commit()/rollback()`), поэтому потоковые транзакции могут оставаться открытыми и кэшировать устаревшее состояние; каждый запрос/операцию следует оборачивать в `try/finally` с закрытием транзакции. Аннотация `@Transactional(readOnly=true)` в `GraphProjectionService` относится к JPA и не управляет транзакцией JanusGraph.
+- **Производительность синхронизации**: `V().drop()` и вставка всего графа одной транзакцией плохо масштабируются и блокируют/показывают неполный граф во время пересборки; нужны батчи, staging/версионирование и/или инкрементальный upsert.
+- **GraphComputer**: компоненты связности считаются на локальной копии в TinkerGraph; для больших графов это не OLAP поверх JanusGraph, а копирование всего графа в heap. Нужно либо использовать распределённый GraphComputer-провайдер, либо явно ограничить размер/вынести в отдельный диагностический режим.
+- **Индексы и схема**: индекс есть только у `stableId` вершин; для рёбер `stableId` не уникален и не проиндексирован; `benchmarkRunId` не проиндексирован, поэтому очистка сканирует граф. Стоит добавить уникальность/индексы для рёбер и служебных полей, а также проверить property constraints.
+- **Отказоустойчивость старта**: бин `JanusGraph` открывается при создании контекста; при недоступной ScyllaDB приложение может не стартовать, хотя CRUD первых лабораторных должен оставаться доступным. Нужен degraded mode / lazy-инициализация и health-статус графа.
+- **Профилирование**: `profile()` возвращает строку метрик, но не сохраняет результаты исследования; на вершине без рёбер `g.V().has(...).both().profile().next()` может не дать элемента. Нужно предварительно проверять существование вершины, использовать `.fold()`/безопасный профиль и зафиксировать вывод `profile()` в отчёте.
+- **Тесты**: автоматических тестов для графовой части нет; стоит добавить интеграционные тесты с Testcontainers/эмуляцией CQL для схемы, синхронизации, прав и обходов.
