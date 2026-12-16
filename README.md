@@ -512,7 +512,7 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 - Добавлена конфигурация JanusGraph (CQL backend, RF=3, QUORUM) и инициализация схемы.
 - Созданы типы вершин: User, Role, Permission, Event (+ BenchmarkNode).
 - Созданы типы рёбер: HAS_ROLE, INHERITS_ROLE, GRANTS_PERMISSION, CREATED_EVENT (+ BENCHMARK_LINK).
-- Созданы composite-индексы `byStableId` (уникальный для вершин), `byEdgeStableId` (уникальный для рёбер) и `byBenchmarkRunId`; при старте проверяется их статус `ENABLED` и при необходимости выполняется `REINDEX`.
+- Созданы composite-индексы `byStableId` (уникальный для вершин), `byEdgeStableId` (для поиска рёбер по `stableId`) и `byBenchmarkRunId`; при старте проверяется их статус `ENABLED` и при необходимости выполняется `REINDEX`. Дубликаты рёбер с одинаковым `stableId` отсекаются синхронизацией (JanusGraph допускает unique-индексы только для вершин).
 - `JanusGraphProvider` открывает подключение лениво и инициализирует схему при первом успешном подключении; при недоступной ScyllaDB CRUD-API лабораторных №1–3 продолжают работать, графовые эндпоинты возвращают HTTP 503, а `/api/graph/health` показывает доступность и состояние синхронизации.
 - Реализована инкрементальная синхронизация графа из PostgreSQL (пользователи) и CouchDB (события, история действий): upsert по `stableId` батчами по 200 элементов, обновление свойств и рёбер, удаление сирот.
 - CouchDB читается постранично через Mango bookmark (`CouchDbClient.findAll`) без лимита 10 000 документов.
@@ -523,6 +523,7 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 - `profile()` возвращает структурированные шаги и длительности; benchmark глубокого обхода разреженного графа поддерживает `warmup` и серию `runs` с `min/median/mean/p95/max`.
 - Автосинхронизация графа при старте приложения (janusgraph.sync-on-startup=true).
 - В `pom.xml` зафиксирована `commons-lang3 3.20.0`, совместимая с `commons-configuration2 2.15.1` из JanusGraph 1.2.0.
+- Добавлены JUnit 5 тесты на in-memory JanusGraph (`GraphServiceIntegrationTest`) и обработку HTTP-статусов (`GlobalExceptionHandlerTest`): синхронизация и reconcile, права, обходы с направлением, profile, компоненты и лимит, benchmark с очисткой, статистика.
 
 ## Новые REST-эндпоинты (/api/graph)
 - GET /health — доступность графа и состояние синхронизации (ADMIN)
@@ -571,9 +572,11 @@ JanusGraph хранит только графовую проекцию в **то
 - если ScyllaDB недоступна, Spring-контекст и CRUD-эндпоинты лабораторных №1–3 всё равно поднимаются; графовые эндпоинты возвращают HTTP 503 с сообщением `GraphUnavailableException`, а `GET /api/graph/health` показывает `available=false`, `lastError` и состояние последней синхронизации;
 - параметры подключения задаются переменными окружения `JANUSGRAPH_STORAGE_HOSTNAME`, `JANUSGRAPH_STORAGE_PORT`, `JANUSGRAPH_DATACENTER`, `JANUSGRAPH_KEYSPACE`, `JANUSGRAPH_REPLICATION_FACTOR`, `JANUSGRAPH_READ_CONSISTENCY`, `JANUSGRAPH_WRITE_CONSISTENCY`;
 - зависимость `commons-lang3` зафиксирована на версии `3.20.0` через свойство `commons-lang3.version` в `pom.xml`, поскольку `commons-configuration2 2.15.1` из JanusGraph требует API `ObjectUtils.getIfNull`, отсутствующее в версии `3.13.0`, которую по умолчанию подставляет Spring Boot 3.2.0;
-- `JanusGraphSchemaInitializer` создаёт property keys (cardinality `SINGLE`), vertex/edge labels и composite-индексы `byStableId` (уникальный для вершин), `byEdgeStableId` (уникальный для рёбер) и `byBenchmarkRunId`; при каждом старте проверяет, что все индексы находятся в статусе `ENABLED`, и восстанавливает незавершённые индексы через `REINDEX`;
+- `JanusGraphSchemaInitializer` создаёт property keys (cardinality `SINGLE`), vertex/edge labels и composite-индексы `byStableId` (уникальный для вершин), `byEdgeStableId` (неуникальный индекс рёбер по `stableId`) и `byBenchmarkRunId`; при каждом старте проверяет, что все индексы находятся в статусе `ENABLED`, и восстанавливает незавершённые индексы через `REINDEX`;
 - после готовности приложения `GraphProjectionStartup` при `janusgraph.sync-on-startup=true` (по умолчанию) синхронизирует проекцию. Ошибка синхронизации или недоступность ScyllaDB логируется, но не отключает остальные API;
-- после CRUD-изменений событий и пользователей `GraphAutoSync` запускает отложенную (debounce, по умолчанию 1500 мс) фоновую синхронизацию; дополнительно раз в `janusgraph.periodic-sync-ms` (по умолчанию 300000 мс, `0` отключает) выполняется страхующая синхронизация.
+- после CRUD-изменений событий и пользователей `GraphAutoSync` запускает отложенную (debounce, по умолчанию 1500 мс) фоновую синхронизацию; дополнительно раз в `janusgraph.periodic-sync-ms` (по умолчанию 300000 мс, `0` отключает) выполняется страхующая синхронизация;
+- синхронизация и графовые чтения координируются `GraphAccessGuard` (`ReentrantReadWriteLock`): запись проекции выполняется под write-lock, чтение (`GraphQueryService`, `reconcile`) — под read-lock, поэтому читатели не видят промежуточное состояние между батчами;
+- HTTP-ошибки графа разделены: `GraphUnavailableException` → 503, `ResponseStatusException` сохраняет исходный статус (400/404/413), остальные `RuntimeException` обрабатываются общим обработчиком.
 
 ## 2. Схема графа
 
@@ -599,7 +602,7 @@ JanusGraph хранит только графовую проекцию в **то
 | `CREATED_EVENT` | `User → Event` | пользователь создал книгу (из `CREATE`-действия CouchDB) | `stableId` |
 | `BENCHMARK_LINK` | `BenchmarkNode → BenchmarkNode` | цепочка для эксперимента с глубоким обходом | `stableId` |
 
-Стабильные идентификаторы вершин хранятся в свойстве `stableId`; для него создан уникальный **composite index** `byStableId` (`buildCompositeIndex()`, `.unique()`), что позволяет искать стартовую вершину через индекс без full scan (`g.V().has('stableId', ...)`). У рёбер также есть детерминированное свойство `stableId` (`has-role:...`, `inherits:...`, `grants:...`, `created-event:...`); для него создан уникальный composite-индекс `byEdgeStableId` на `Edge.class`, поэтому синхронизация ищет и обновляет рёбра по индексу, а дубликаты рёбер с одинаковым `stableId` запрещены на уровне схемы. Property keys объявлены с `Cardinality.SINGLE`; строгие property constraints на уровне label не задавались.
+Стабильные идентификаторы вершин хранятся в свойстве `stableId`; для него создан уникальный **composite index** `byStableId` (`buildCompositeIndex()`, `.unique()`), что позволяет искать стартовую вершину через индекс без full scan (`g.V().has('stableId', ...)`). У рёбер также есть детерминированное свойство `stableId` (`has-role:...`, `inherits:...`, `grants:...`, `created-event:...`); для него создан composite-индекс `byEdgeStableId` на `Edge.class`, поэтому синхронизация ищет рёбра по индексу. JanusGraph допускает unique-индексы только на вершинах, поэтому уникальность `stableId` рёбер обеспечивается логикой синхронизации (дубликаты удаляются в фазе очистки). Property keys объявлены с `Cardinality.SINGLE`; строгие property constraints на уровне label не задавались.
 
 ## 3. Синхронизация и сверка
 
@@ -611,10 +614,12 @@ JanusGraph хранит только графовую проекцию в **то
 4. Строит ожидаемую модель графа (роли `USER`/`LIBRARIAN`/`ADMIN`, права, пользователи, события, наследование, выдачи прав, `CREATED_EVENT` по `CREATE`-действиям).
 5. Применяет изменения к JanusGraph батчами по 200 элементов без `g.V().drop()`:
    - фаза вершин: ищет существующую вершину по индексу `byStableId`, создаёт отсутствующие, обновляет изменившиеся свойства, удаляет устаревшие свойства, пересоздаёт вершину при несовпадении label;
-   - фаза рёбер: ищет ребро по индексу `byEdgeStableId`, создаёт отсутствующие рёбра между вершинами по `stableId`, исправляет label/концы при расхождении; уникальность индекса не допускает дубликаты `stableId` рёбер;
+   - фаза рёбер: ищет ребро по индексу `byEdgeStableId`, создаёт отсутствующие рёбра между вершинами по `stableId`, исправляет label/концы при расхождении; дубликаты `stableId` рёбер удаляются в фазе очистки;
    - фаза очистки: удаляет лишние/дублирующиеся доменные рёбра и вершины-сироты (служебные `BenchmarkNode`/`BENCHMARK_LINK` не затрагиваются);
    - каждая батч-транзакция завершается `commit()`, при ошибке выполняется `rollback()`.
-6. Возвращает сводку: `status`, `synchronizedAt`, `syncMode=incremental-upsert`, количество исходных пользователей/событий/действий, итоговые `vertices`/`edges`, а также `createdVertices`, `updatedVertices`, `deletedVertices`, `createdEdges`, `deletedEdges`, `createdEventRelations`, `storageBackend`, `graphDatabase`.
+6. Возвращает сводку: `status`, `synchronizedAt`, `syncMode=incremental-upsert`, `durationMs`, количество исходных пользователей/событий/действий, итоговые `vertices`/`edges`, а также `createdVertices`, `updatedVertices`, `deletedVertices`, `createdEdges`, `deletedEdges`, `createdEventRelations`, `storageBackend`, `graphDatabase`.
+
+Весь блок применения изменений выполняется под write-lock `GraphAccessGuard`, а графовые чтения — под read-lock, поэтому внутри одного JVM читатели не наблюдают частично применённые батчи.
 
 Состояние последней синхронизации (`running` / `success` / `failed`, время начала/окончания, ошибка или результат) доступно в `GET /api/graph/health`. При успешном CRUD события/пользователя фоновая синхронизация запускается автоматически через `GraphAutoSync` с debounce; периодическая синхронизация работает как страховка от пропущенных изменений.
 
@@ -628,7 +633,7 @@ curl.exe -u admin:admin123 -X POST http://localhost:8081/api/graph/sync
 curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 ```
 
-Ответ `/sync` содержит поля `status`, `synchronizedAt`, `syncMode=incremental-upsert`, `sourceUsers`, `sourceEvents`, `sourceActions`, `vertices`, `edges`, `createdVertices`, `updatedVertices`, `deletedVertices`, `createdEdges`, `deletedEdges`, `createdEventRelations`, `storageBackend`, `graphDatabase`.
+Ответ `/sync` содержит поля `status`, `synchronizedAt`, `syncMode=incremental-upsert`, `durationMs`, `sourceUsers`, `sourceEvents`, `sourceActions`, `vertices`, `edges`, `createdVertices`, `updatedVertices`, `deletedVertices`, `createdEdges`, `deletedEdges`, `createdEventRelations`, `storageBackend`, `graphDatabase`.
 
 `GET /api/graph/reconcile` строит ожидаемую модель графа из тех же источников (пользователи PostgreSQL, события и `CREATE`-действия CouchDB) и сравнивает её с фактическим содержимым JanusGraph, не изменяя граф. В ответе возвращаются:
 
@@ -641,10 +646,11 @@ curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 
 Важно понимать фактическое поведение:
 
-- `/sync` применяет изменения к существующему графу (upsert по `stableId`, удаление сирот) батчами и не делает полный `drop()`; на время синхронизации другие запросы продолжают видеть граф, но могут кратковременно наблюдать частично применённые батчи;
+- `/sync` применяет изменения к существующему графу (upsert по `stableId`, удаление сирот) батчами и не делает полный `drop()`;
+- `GraphAccessGuard` удерживает write-lock на время применения батчей, а графовые чтения — read-lock, поэтому внутри одного экземпляра читатель видит граф до или после синхронизации, а не промежуточные батчи;
 - изменения пользователей/книг запускают отложенную фоновую синхронизацию автоматически; `/api/graph/reconcile` доступен для диагностики расхождений, `/api/graph/sync` — для принудительной синхронизации;
 - операции чтения и записи в `GraphQueryService` и `GraphProjectionService` закрывают транзакции JanusGraph через `commit()`/`rollback()`;
-- при нескольких экземплярах приложения автоматическая синхронизация остаётся локальной для каждого экземпляра; для кластерного развёртывания нужны распределённая блокировка/очередь.
+- при нескольких экземплярах приложения блокировка и автоматическая синхронизация остаются локальными для каждого экземпляра; для кластерного развёртывания нужны распределённая блокировка/очередь.
 
 ## 4. Наследование прав и обходы
 
@@ -656,7 +662,7 @@ curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 
 Обходы реализованы на Gremlin в `GraphQueryService`:
 
-- **Соседи на глубине 1 и 2** — `neighbors(stableId, depth)`: старт ищется через `g.V().has('stableId', stableId)`, затем `repeat(both().simplePath()).emit().times(depth).path()`. `both()` обходит рёбра в обе стороны, `simplePath()` защищает от циклов, `emit()` выдаёт вершины на каждом шаге, в ответе для каждой вершины остаётся минимальная достижимая глубина (`depth=1|2`). Направление рёбер при этом не различается — возвращаются все соседи.
+- **Соседи на глубине 1 и 2** — `neighbors(stableId, depth, direction)`: старт ищется через `g.V().has('stableId', stableId)`, затем выполняется `repeat(step.simplePath()).emit().times(depth).path()`, где `step` зависит от `direction`: `both` (по умолчанию), `out` или `in`. `simplePath()` защищает от циклов, `emit()` выдаёт вершины на каждом шаге, в ответе для каждой вершины остаётся минимальная достижимая глубина (`depth=1|2`). Недопустимое направление даёт 400.
 - **Унаследованные права** — `effectivePermissions(userId)`: одним Gremlin-обходом от пользователя `out('HAS_ROLE')` с `union(identity(), repeat(out('INHERITS_ROLE').simplePath()).emit())`, затем `out('GRANTS_PERMISSION').values('code').dedup()`; жёсткого ограничения в 10 шагов нет, циклы исключаются `simplePath()`. Отдельно проверяется наличие роли у пользователя (404, если вершина/роль не найдены).
 - **Компоненты связности** — `connectedComponents()`: вершины и рёбра читаются из JanusGraph и копируются в in-memory `TinkerGraph`, после чего запускается `graph.traversal().withComputer().V().connectedComponent()`. Это локальный TinkerGraphComputer, а не распределённый GraphComputer поверх JanusGraph: для учебного графа работает, но требует O(V+E) памяти. Настроен предохранитель `janusgraph.components.max-vertices` (по умолчанию 10 000 доменных вершин): при превышении возвращается HTTP 413 и граф не копируется в память. `BenchmarkNode`/`BENCHMARK_LINK` игнорируются.
 - **Профилирование** — `profile(stableId)`: сначала проверяет существование вершины (иначе 404), затем выполняет `g.V(startId).both().fold().profile()` (`.fold()` гарантирует получение метрик даже у вершины без рёбер) и возвращает:
@@ -674,12 +680,12 @@ curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 | `GET /api/graph/health` | ADMIN | Доступность JanusGraph/ScyllaDB, последняя ошибка и состояние последней синхронизации |
 | `POST /api/graph/sync` | ADMIN | Инкрементальная синхронизация проекции из PostgreSQL/CouchDB (upsert + удаление сирот) |
 | `GET /api/graph/reconcile` | ADMIN | Read-only сверка проекции с источниками и отчёт о расхождениях |
-| `GET /api/graph/neighbors?vertexId=user:admin&depth=1\|2` | ADMIN | Соседи на глубине 1 или 2 (параметр называется `vertexId`, фактически принимает `stableId`) |
+| `GET /api/graph/neighbors?vertexId=user:admin&depth=1\|2&direction=both\|out\|in` | ADMIN | Соседи на глубине 1 или 2 с выбором направления рёбер (параметр `vertexId` принимает `stableId`) |
 | `GET /api/graph/users/{userId}/permissions` | ADMIN или сам пользователь | Унаследованные права пользователя (список кодов, отсортирован) |
 | `GET /api/graph/components` | ADMIN | Компоненты связности через TinkerPop GraphComputer (лимит `JANUSGRAPH_COMPONENTS_MAX_VERTICES`) |
 | `GET /api/graph/profile?vertexId=user:admin` | ADMIN | Структурированный `profile()` обхода соседей и проверка использования индекса |
 | `POST /api/graph/benchmark/deep?vertices=1000&depth=900&runs=5&warmup=1` | ADMIN | Эксперимент с глубоким обходом разреженного графа (warmup + серия замеров) |
-| `GET /api/graph/statistics` | ADMIN | Количество вершин и рёбер, имена backend/database |
+| `GET /api/graph/statistics` | ADMIN | Общее количество и отдельные счётчики доменных/benchmark вершин и рёбер, имена backend/database |
 
 Пример проверки:
 
@@ -688,7 +694,7 @@ curl.exe -u admin:admin123 "http://localhost:8081/api/graph/health"
 curl.exe -u admin:admin123 -X POST http://localhost:8081/api/graph/sync
 curl.exe -u admin:admin123 "http://localhost:8081/api/graph/reconcile"
 curl.exe -u admin:admin123 "http://localhost:8081/api/graph/users/admin/permissions"
-curl.exe -u admin:admin123 "http://localhost:8081/api/graph/neighbors?vertexId=user:admin&depth=2"
+curl.exe -u admin:admin123 "http://localhost:8081/api/graph/neighbors?vertexId=user:admin&depth=2&direction=out"
 curl.exe -u admin:admin123 "http://localhost:8081/api/graph/components"
 curl.exe -u admin:admin123 "http://localhost:8081/api/graph/profile?vertexId=user:admin"
 curl.exe -u admin:admin123 -X POST "http://localhost:8081/api/graph/benchmark/deep?vertices=1000&depth=900&runs=5&warmup=1"
@@ -717,6 +723,22 @@ JanusGraph использует CQL-бэкенд и keyspace `library_graph` в 
 
 ## 7. Эксперимент с глубоким обходом
 
+Проверка API и графовой части:
+
+```powershell
+python graph_api_check.py
+```
+
+Скрипт проверяет `/api/graph/health`, существующие API (`/api/events`, `/api/action-history/health`), выполняет `/api/graph/sync` и `/api/graph/reconcile`, проверяет права `admin`, соседей на глубине 1/2, компоненты связности, `profile()` и `statistics()`. По каждому пункту выводится `OK/FAIL`, код возврата `0` — все проверки прошли. При необходимости можно сохранить профиль: `python graph_api_check.py --profile-output profile-user-admin.json`.
+
+Эксперимент с разреженным графом:
+
+```powershell
+python graph_deep_experiment.py --vertices 1000 --depths 100,300,600,900 --runs 5 --warmup 1
+```
+
+Скрипт выполняет `POST /api/graph/benchmark/deep` для указанных конфигураций, проверяет ожидаемое количество обработанных вершин/рёбер (`min(depth+1, vertices)` и `min(depth, vertices-1)` для цепочки), сохраняет `graph-deep-experiment-results.csv` с задержками `min/median/mean/p95/max`, счётчиками обработанных вершин/рёбер и `verticesPerSecond`, а после прогонов проверяет через `/api/graph/statistics`, что временные benchmark-вершины и рёбра удалены. Для сохранения полных JSON-ответов используется `--json-output graph-deep-experiment-results.json`.
+
 `POST /api/graph/benchmark/deep?vertices=N&depth=D&runs=R&warmup=W`:
 
 1. Ограничивает параметры: `vertices` от 2 до 5000, `depth` от 1 до 1000, `runs` от 1 до 50 (по умолчанию 5), `warmup` от 0 до 20 (по умолчанию 1).
@@ -739,9 +761,8 @@ JanusGraph использует CQL-бэкенд и keyspace `library_graph` в 
 
 ## 8. Ограничения и что стоит доработать
 
-- **Многопоточность/несколько инстансов**: инкрементальная синхронизация сериализована через `synchronized` внутри одного JVM; при нескольких экземплярах приложения нужна распределённая блокировка или очередь. На время многошаговой батчевой синхронизации читатели могут видеть промежуточное состояние между коммитами батчей.
+- **Многопоточность/несколько инстансов**: `GraphAccessGuard` и `synchronized` действуют внутри одного JVM; при нескольких экземплярах приложения нужна распределённая блокировка или очередь.
 - **GraphComputer**: компоненты связности считаются на локальной копии в TinkerGraph; для больших графов это не OLAP поверх JanusGraph, а копирование всего графа в heap. Размер ограничен параметром `janusgraph.components.max-vertices` (по умолчанию 10 000 вершин, сверх лимита — HTTP 413); для больших графов нужен распределённый GraphComputer-провайдер.
-- **Индексы и схема**: есть уникальные индексы `byStableId` (вершины) и `byEdgeStableId` (рёбра), а также `byBenchmarkRunId`; при старте индекс автоматически доводится до `ENABLED`. Строгие property/label constraints и mixed-индекс пока не заданы — при необходимости их можно добавить для расширенных запросов.
-- **Профилирование**: `profile()` возвращает структурированные шаги и проверяет существование вершины, но реальные результаты исследования (вывод `profile()` на стенде) ещё нужно зафиксировать в отчёте после запуска кластера.
-- **Эксперимент**: endpoint поддерживает `warmup`, несколько `runs` и возвращает `min/median/mean/p95/max`; осталось прогнать его на стенде и вписать измеренные значения в таблицу результатов.
-- **Тесты**: автоматических тестов для графовой части нет; стоит добавить интеграционные тесты с Testcontainers/эмуляцией CQL для схемы, синхронизации, сверки, прав и обходов.
+- **Индексы и схема**: есть уникальный индекс `byStableId` (вершины), индекс `byEdgeStableId` (рёбра, без unique — JanusGraph поддерживает unique только для вершин) и `byBenchmarkRunId`; при старте индексы автоматически доводятся до `ENABLED`. Строгие property/label constraints и mixed-индекс пока не заданы — при необходимости их можно добавить для расширенных запросов.
+- **Профилирование**: `profile()` возвращает структурированные шаги и проверяет существование вершины; реальные результаты исследования (вывод `profile()` на стенде) фиксируются в отчёте после запуска кластера.
+- **Эксперимент**: endpoint поддерживает `warmup`, несколько `runs` и возвращает `min/median/mean/p95/max`; измеренные значения на стенде вносятся в таблицу результатов после запуска кластера.

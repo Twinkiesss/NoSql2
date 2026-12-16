@@ -7,11 +7,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import ru.library.event.exception.EventNotFoundException;
 import ru.library.event.exception.GraphUnavailableException;
@@ -97,6 +99,13 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleGraphUnavailable(GraphUnavailableException ex) {
         log.warn("Graph backend unavailable: {}", ex.getMessage());
         return response(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleResponseStatus(ResponseStatusException ex) {
+        HttpStatusCode status = ex.getStatusCode();
+        String message = ex.getReason() != null ? ex.getReason() : status.toString();
+        return ResponseEntity.status(status).body(new ErrorResponse(status.value(), message));
     }
 
     @ExceptionHandler(RuntimeException.class)

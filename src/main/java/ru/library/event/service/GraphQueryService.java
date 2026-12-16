@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import ru.library.event.config.GraphAccessGuard;
 import ru.library.event.config.JanusGraphProvider;
 
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.both;
+import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.in;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.out;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.outE;
 
@@ -37,19 +39,30 @@ import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.outE;
 public class GraphQueryService {
 
     private final JanusGraphProvider graphProvider;
+    private final GraphAccessGuard graphAccessGuard;
     private final int maxComponentVertices;
 
     public GraphQueryService(
             JanusGraphProvider graphProvider,
+            GraphAccessGuard graphAccessGuard,
             @Value("${janusgraph.components.max-vertices:10000}") int maxComponentVertices
     ) {
         this.graphProvider = graphProvider;
+        this.graphAccessGuard = graphAccessGuard;
         this.maxComponentVertices = Math.max(1, maxComponentVertices);
     }
 
     public List<NeighborResponse> neighbors(
             String stableId,
             int depth
+    ) {
+        return neighbors(stableId, depth, "both");
+    }
+
+    public List<NeighborResponse> neighbors(
+            String stableId,
+            int depth,
+            String direction
     ) {
         if (depth != 1 && depth != 2) {
             throw new ResponseStatusException(
@@ -58,104 +71,150 @@ public class GraphQueryService {
             );
         }
 
-        JanusGraph graph = graphProvider.get();
+        String normalizedDirection = direction == null
+                ? "both"
+                : direction.trim().toLowerCase();
 
-        return inTransaction(graph, () -> {
-            GraphTraversalSource g = graph.traversal();
+        if (!Set.of("both", "out", "in").contains(normalizedDirection)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Direction must be both, out or in"
+            );
+        }
 
-            Vertex start = g.V()
-                    .has("stableId", stableId)
-                    .tryNext()
-                    .orElseThrow(() -> new ResponseStatusException(
-                            HttpStatus.NOT_FOUND,
-                            "Vertex not found: " + stableId
-                    ));
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
+            return inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
 
-            List<Path> paths = g.V(start.id())
+                Vertex start = g.V()
+                        .has("stableId", stableId)
+                        .tryNext()
+                        .orElseThrow(() -> new ResponseStatusException(
+                                HttpStatus.NOT_FOUND,
+                                "Vertex not found: " + stableId
+                        ));
+
+                List<Path> paths = neighborPaths(
+                        g,
+                        start.id(),
+                        depth,
+                        normalizedDirection
+                );
+
+            Map<String, NeighborResponse> result = new LinkedHashMap<>();
+
+                for (Path path : paths) {
+                    Object last = path.objects().get(path.size() - 1);
+
+                    if (!(last instanceof Vertex vertex)) {
+                        continue;
+                    }
+
+                    String id = stringProperty(vertex, "stableId");
+
+                    if (id == null) {
+                        continue;
+                    }
+
+                    int distance = path.size() - 1;
+
+                    NeighborResponse neighbor = new NeighborResponse(
+                            id,
+                            vertex.label(),
+                            stringProperty(vertex, "name"),
+                            stringProperty(vertex, "title"),
+                            stringProperty(vertex, "code"),
+                            distance
+                    );
+
+                    NeighborResponse previous = result.get(id);
+
+                    if (previous == null || distance < previous.depth()) {
+                        result.put(id, neighbor);
+                    }
+                }
+
+                return new ArrayList<>(result.values());
+            });
+        });
+    }
+
+    private List<Path> neighborPaths(
+            GraphTraversalSource g,
+            Object startId,
+            int depth,
+            String direction
+    ) {
+        return switch (direction) {
+            case "out" -> g.V(startId)
+                    .repeat(out().simplePath())
+                    .emit()
+                    .times(depth)
+                    .path()
+                    .toList();
+            case "in" -> g.V(startId)
+                    .repeat(in().simplePath())
+                    .emit()
+                    .times(depth)
+                    .path()
+                    .toList();
+            default -> g.V(startId)
                     .repeat(both().simplePath())
                     .emit()
                     .times(depth)
                     .path()
                     .toList();
-
-            Map<String, NeighborResponse> result = new LinkedHashMap<>();
-
-            for (Path path : paths) {
-                Object last = path.objects().get(path.size() - 1);
-
-                if (!(last instanceof Vertex vertex)) {
-                    continue;
-                }
-
-                String id = stringProperty(vertex, "stableId");
-
-                if (id == null) {
-                    continue;
-                }
-
-                int distance = path.size() - 1;
-
-                NeighborResponse neighbor = new NeighborResponse(
-                        id,
-                        vertex.label(),
-                        stringProperty(vertex, "name"),
-                        stringProperty(vertex, "title"),
-                        stringProperty(vertex, "code"),
-                        distance
-                );
-
-                NeighborResponse previous = result.get(id);
-
-                if (previous == null || distance < previous.depth()) {
-                    result.put(id, neighbor);
-                }
-            }
-
-            return new ArrayList<>(result.values());
-        });
+        };
     }
 
     public List<String> effectivePermissions(String userId) {
-        JanusGraph graph = graphProvider.get();
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
 
-        return inTransaction(graph, () -> {
-            GraphTraversalSource g = graph.traversal();
-            String userStableId = "user:" + userId;
+            return inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                String userStableId = "user:" + userId;
 
-            boolean hasRole = g.V()
-                    .has("stableId", userStableId)
-                    .out("HAS_ROLE")
-                    .limit(1)
-                    .hasNext();
+                boolean hasRole = g.V()
+                        .has("stableId", userStableId)
+                        .out("HAS_ROLE")
+                        .limit(1)
+                        .hasNext();
 
-            if (!hasRole) {
-                throw new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "User not found in graph. Synchronize graph first."
-                );
-            }
+                if (!hasRole) {
+                    throw new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "User not found in graph. Synchronize graph first."
+                    );
+                }
 
-            List<String> permissions = g.V()
-                    .has("stableId", userStableId)
-                    .out("HAS_ROLE")
-                    .union(
-                            org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.identity(),
-                            org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__
-                                    .repeat(out("INHERITS_ROLE").simplePath())
-                                    .emit()
-                    )
-                    .out("GRANTS_PERMISSION")
-                    .<String>values("code")
-                    .dedup()
-                    .toList();
+                List<String> permissions = g.V()
+                        .has("stableId", userStableId)
+                        .out("HAS_ROLE")
+                        .union(
+                                org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.identity(),
+                                org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__
+                                        .repeat(out("INHERITS_ROLE").simplePath())
+                                        .emit()
+                        )
+                        .out("GRANTS_PERMISSION")
+                        .<String>values("code")
+                        .dedup()
+                        .toList();
 
-            return permissions.stream()
-                    .sorted()
-                    .toList();
+                return permissions.stream()
+                        .sorted()
+                        .toList();
+            });
         });
     }
 
     public List<ComponentResponse> connectedComponents() {
+        return graphAccessGuard.read(this::connectedComponentsInternal);
+    }
+
+    private List<ComponentResponse> connectedComponentsInternal() {
         JanusGraph graph = graphProvider.get();
         TinkerGraph computationGraph = TinkerGraph.open();
 
@@ -279,10 +338,11 @@ public class GraphQueryService {
     }
 
     public Map<String, Object> profile(String stableId) {
-        JanusGraph graph = graphProvider.get();
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
 
-        return inTransaction(graph, () -> {
-            GraphTraversalSource g = graph.traversal();
+            return inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
 
             Vertex start = g.V()
                     .has("stableId", stableId)
@@ -306,19 +366,20 @@ public class GraphQueryService {
                     "query",
                     "g.V().has('stableId', '" + safeStableId + "').both().fold().profile()"
             );
-            result.put("index", "byStableId");
-            result.put(
-                    "durationMs",
-                    metrics.getDuration(TimeUnit.NANOSECONDS) / 1_000_000.0
-            );
-            result.put("metrics", metrics.toString());
-            result.put(
-                    "steps",
-                    metrics.getMetrics().stream()
-                            .map(this::profileStep)
-                            .toList()
-            );
-            return result;
+                result.put("index", "byStableId");
+                result.put(
+                        "durationMs",
+                        metrics.getDuration(TimeUnit.NANOSECONDS) / 1_000_000.0
+                );
+                result.put("metrics", metrics.toString());
+                result.put(
+                        "steps",
+                        metrics.getMetrics().stream()
+                                .map(this::profileStep)
+                                .toList()
+                );
+                return result;
+            });
         });
     }
 
@@ -510,15 +571,35 @@ public class GraphQueryService {
     }
 
     public Map<String, Object> statistics() {
-        JanusGraph graph = graphProvider.get();
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
 
-        return inTransaction(graph, () -> {
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("vertices", graph.traversal().V().count().next());
-            result.put("edges", graph.traversal().E().count().next());
-            result.put("backend", "ScyllaDB");
-            result.put("database", "JanusGraph");
-            return result;
+            return inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                long vertices = g.V().count().next();
+                long edges = g.E().count().next();
+                long domainVertices = g.V()
+                        .not(org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__
+                                .hasLabel("BenchmarkNode"))
+                        .count()
+                        .next();
+                long domainEdges = g.E()
+                        .not(org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__
+                                .hasLabel("BENCHMARK_LINK"))
+                        .count()
+                        .next();
+
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("vertices", vertices);
+                result.put("edges", edges);
+                result.put("domainVertices", domainVertices);
+                result.put("domainEdges", domainEdges);
+                result.put("benchmarkVertices", vertices - domainVertices);
+                result.put("benchmarkEdges", edges - domainEdges);
+                result.put("backend", "ScyllaDB");
+                result.put("database", "JanusGraph");
+                return result;
+            });
         });
     }
 

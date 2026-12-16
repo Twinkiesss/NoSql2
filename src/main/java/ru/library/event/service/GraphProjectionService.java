@@ -9,6 +9,7 @@ import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.janusgraph.core.JanusGraph;
 import org.springframework.stereotype.Service;
+import ru.library.event.config.GraphAccessGuard;
 import ru.library.event.config.JanusGraphProvider;
 import ru.library.event.couch.CouchDbClient;
 import ru.library.event.model.Event;
@@ -36,6 +37,7 @@ public class GraphProjectionService {
     private static final int COUCH_PAGE_SIZE = 1000;
 
     private final JanusGraphProvider graphProvider;
+    private final GraphAccessGuard graphAccessGuard;
     private final UserAccountRepository userRepository;
     private final CouchDbEventRepository eventRepository;
     private final CouchDbClient couch;
@@ -45,11 +47,13 @@ public class GraphProjectionService {
 
     public GraphProjectionService(
             JanusGraphProvider graphProvider,
+            GraphAccessGuard graphAccessGuard,
             UserAccountRepository userRepository,
             CouchDbEventRepository eventRepository,
             CouchDbClient couch
     ) {
         this.graphProvider = graphProvider;
+        this.graphAccessGuard = graphAccessGuard;
         this.userRepository = userRepository;
         this.eventRepository = eventRepository;
         this.couch = couch;
@@ -63,21 +67,28 @@ public class GraphProjectionService {
 
     public synchronized Map<String, Object> synchronize() {
         String startedAt = Instant.now().toString();
+        long startedNanos = System.nanoTime();
         recordStatus(stateMap("running", startedAt, null));
 
         try {
             SourceData source = loadSourceData();
             ExpectedGraph expected = buildExpectedGraph(source);
-            JanusGraph graph = graphProvider.get();
 
-            ApplyStats stats = applyExpectedGraph(graph, expected);
+            SyncApply syncApply = graphAccessGuard.write(() -> {
+                JanusGraph graph = graphProvider.get();
+                ApplyStats stats = applyExpectedGraph(graph, expected);
+                Map<String, Object> counts = readGraphCounts(graph);
+                return new SyncApply(stats, counts);
+            });
 
-            Map<String, Object> graphCounts = readGraphCounts(graph);
+            ApplyStats stats = syncApply.stats();
+            Map<String, Object> graphCounts = syncApply.counts();
 
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("status", "synchronized");
             result.put("synchronizedAt", Instant.now().toString());
             result.put("syncMode", "incremental-upsert");
+            result.put("durationMs", (System.nanoTime() - startedNanos) / 1_000_000.0);
             result.put("sourceUsers", source.users().size());
             result.put("sourceEvents", source.events().size());
             result.put("sourceActions", source.actions().size());
@@ -111,63 +122,70 @@ public class GraphProjectionService {
     public Map<String, Object> reconcile() {
         SourceData source = loadSourceData();
         ExpectedGraph expected = buildExpectedGraph(source);
-        JanusGraph graph = graphProvider.get();
 
-        Map<String, ActualVertex> actualVertices = new LinkedHashMap<>();
-        Map<String, ExpectedEdge> actualEdges = new LinkedHashMap<>();
+        ActualGraphSnapshot snapshot = graphAccessGuard.read(() -> {
+            Map<String, ActualVertex> actualVertices = new LinkedHashMap<>();
+            Map<String, ExpectedEdge> actualEdges = new LinkedHashMap<>();
+            JanusGraph graph = graphProvider.get();
 
-        try {
-            GraphTraversalSource g = graph.traversal();
+            try {
+                GraphTraversalSource g = graph.traversal();
 
-            g.V().forEachRemaining(vertex -> {
-                if ("BenchmarkNode".equals(vertex.label())) {
-                    return;
-                }
+                g.V().forEachRemaining(vertex -> {
+                    if ("BenchmarkNode".equals(vertex.label())) {
+                        return;
+                    }
 
-                String stableId = stringProperty(vertex, "stableId");
-                if (stableId == null) {
-                    return;
-                }
+                    String stableId = stringProperty(vertex, "stableId");
+                    if (stableId == null) {
+                        return;
+                    }
 
-                Map<String, Object> properties = new LinkedHashMap<>();
-                vertex.properties().forEachRemaining(property ->
-                        properties.put(property.key(), property.value())
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    vertex.properties().forEachRemaining(property ->
+                            properties.put(property.key(), property.value())
+                    );
+
+                    actualVertices.put(
+                            stableId,
+                            new ActualVertex(vertex.label(), properties)
+                    );
+                });
+
+                g.E().forEachRemaining(edge -> {
+                    if ("BENCHMARK_LINK".equals(edge.label())) {
+                        return;
+                    }
+
+                    String stableId = stringProperty(edge, "stableId");
+                    if (stableId == null) {
+                        return;
+                    }
+
+                    actualEdges.put(
+                            stableId,
+                            new ExpectedEdge(
+                                    edge.label(),
+                                    stringProperty(edge.outVertex(), "stableId"),
+                                    stringProperty(edge.inVertex(), "stableId")
+                            )
+                    );
+                });
+
+                graph.tx().commit();
+            } catch (Exception exception) {
+                rollbackQuietly(graph);
+                throw new IllegalStateException(
+                        "Graph reconciliation failed",
+                        exception
                 );
+            }
 
-                actualVertices.put(
-                        stableId,
-                        new ActualVertex(vertex.label(), properties)
-                );
-            });
+            return new ActualGraphSnapshot(actualVertices, actualEdges);
+        });
 
-            g.E().forEachRemaining(edge -> {
-                if ("BENCHMARK_LINK".equals(edge.label())) {
-                    return;
-                }
-
-                String stableId = stringProperty(edge, "stableId");
-                if (stableId == null) {
-                    return;
-                }
-
-                actualEdges.put(
-                        stableId,
-                        new ExpectedEdge(
-                                edge.label(),
-                                stringProperty(edge.outVertex(), "stableId"),
-                                stringProperty(edge.inVertex(), "stableId")
-                        )
-                );
-            });
-
-            graph.tx().commit();
-        } catch (Exception exception) {
-            rollbackQuietly(graph);
-            throw new IllegalStateException(
-                    "Graph reconciliation failed",
-                    exception
-            );
-        }
+        Map<String, ActualVertex> actualVertices = snapshot.vertices();
+        Map<String, ExpectedEdge> actualEdges = snapshot.edges();
 
         List<String> missingVertices = new ArrayList<>();
         List<String> extraVertices = new ArrayList<>();
@@ -834,6 +852,18 @@ public class GraphProjectionService {
             int deletedVertices,
             int createdEdges,
             int deletedEdges
+    ) {
+    }
+
+    private record SyncApply(
+            ApplyStats stats,
+            Map<String, Object> counts
+    ) {
+    }
+
+    private record ActualGraphSnapshot(
+            Map<String, ActualVertex> vertices,
+            Map<String, ExpectedEdge> edges
     ) {
     }
 }

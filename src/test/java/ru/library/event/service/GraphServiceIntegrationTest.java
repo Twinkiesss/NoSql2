@@ -1,0 +1,373 @@
+package ru.library.event.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.tinkerpop.gremlin.structure.T;
+import org.janusgraph.core.JanusGraph;
+import org.janusgraph.core.JanusGraphFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import ru.library.event.config.GraphAccessGuard;
+import ru.library.event.config.JanusGraphProvider;
+import ru.library.event.config.JanusGraphSchemaInitializer;
+import ru.library.event.couch.CouchDbClient;
+import ru.library.event.model.Event;
+import ru.library.event.model.UserAccount;
+import ru.library.event.model.UserRole;
+import ru.library.event.repository.CouchDbEventRepository;
+import ru.library.event.repository.UserAccountRepository;
+
+import java.lang.reflect.Proxy;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class GraphServiceIntegrationTest {
+
+    private JanusGraph graph;
+    private JanusGraphProvider provider;
+    private GraphAccessGuard guard;
+    private UserAccountRepository userRepository;
+    private FakeEventRepository eventRepository;
+    private FakeCouchDbClient couch;
+    private GraphProjectionService projectionService;
+    private GraphQueryService queryService;
+
+    private UserAccount admin;
+    private UserAccount reader;
+    private Event event1;
+    private Event event2;
+    private ObjectNode createAction1;
+    private ObjectNode createAction2;
+    private List<UserAccount> users;
+    private List<Event> events;
+    private List<JsonNode> actions;
+
+    @BeforeEach
+    void setUp() {
+        graph = JanusGraphFactory.build()
+                .set("storage.backend", "inmemory")
+                .open();
+        new JanusGraphSchemaInitializer().initializeSchema(graph);
+
+        provider = new TestGraphProvider(graph);
+        guard = new GraphAccessGuard();
+
+        admin = new UserAccount("admin", "hash", "Administrator");
+        admin.setRole(UserRole.ADMIN);
+        admin.setCreatedAt(LocalDateTime.of(2026, 1, 1, 12, 0));
+
+        reader = new UserAccount("reader", "hash", "Reader");
+        reader.setRole(UserRole.USER);
+        reader.setCreatedAt(LocalDateTime.of(2026, 1, 2, 12, 0));
+
+        event1 = new Event("Book One", "Description", "Author One", "Category", 3);
+        event1.setId("event-1");
+        event1.setCreatedAt(LocalDateTime.of(2026, 1, 3, 12, 0));
+
+        event2 = new Event("Book Two", "Description", "Author Two", "Category", 1);
+        event2.setId("event-2");
+        event2.setCreatedAt(LocalDateTime.of(2026, 1, 4, 12, 0));
+
+        ObjectMapper mapper = new ObjectMapper();
+        createAction1 = mapper.createObjectNode();
+        createAction1.put("_id", "action-1");
+        createAction1.put("type", "action");
+        createAction1.put("action", "CREATE");
+        createAction1.put("userId", "admin");
+        createAction1.put("eventId", "event-1");
+
+        createAction2 = mapper.createObjectNode();
+        createAction2.put("_id", "action-2");
+        createAction2.put("type", "action");
+        createAction2.put("action", "CREATE");
+        createAction2.put("userId", "admin");
+        createAction2.put("eventId", "event-2");
+
+        users = List.of(admin, reader);
+        events = List.of(event1, event2);
+        actions = List.of(createAction1, createAction2);
+
+        userRepository = (UserAccountRepository) Proxy.newProxyInstance(
+                UserAccountRepository.class.getClassLoader(),
+                new Class<?>[]{UserAccountRepository.class},
+                (proxy, method, methodArgs) -> {
+                    if ("findAll".equals(method.getName()) && (methodArgs == null || methodArgs.length == 0)) {
+                        return users;
+                    }
+                    if ("toString".equals(method.getName())) {
+                        return "FakeUserAccountRepository";
+                    }
+                    throw new UnsupportedOperationException("Unexpected repository call: " + method.getName());
+                }
+        );
+
+        eventRepository = new FakeEventRepository(couch = new FakeCouchDbClient(), () -> events);
+        couch.setDocuments(() -> actions);
+
+        projectionService = new GraphProjectionService(
+                provider,
+                guard,
+                userRepository,
+                eventRepository,
+                couch
+        );
+        queryService = new GraphQueryService(provider, guard, 100);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (graph != null && graph.isOpen()) {
+            graph.close();
+        }
+    }
+
+    @Test
+    void synchronizeBuildsProjectionAndReconcileReportsConsistentGraph() {
+        Map<String, Object> result = projectionService.synchronize();
+
+        assertEquals("synchronized", result.get("status"));
+        assertEquals("incremental-upsert", result.get("syncMode"));
+        assertEquals(13L, result.get("vertices"));
+        assertEquals(12L, result.get("edges"));
+        assertEquals(13, result.get("createdVertices"));
+        assertEquals(12, result.get("createdEdges"));
+        assertEquals(2, result.get("createdEventRelations"));
+
+        Map<String, Object> reconcile = projectionService.reconcile();
+        assertEquals("consistent", reconcile.get("status"));
+        assertEquals(true, reconcile.get("consistent"));
+        assertEquals(13, reconcile.get("expectedVertices"));
+        assertEquals(13, reconcile.get("actualVertices"));
+        assertEquals(12, reconcile.get("expectedEdges"));
+        assertEquals(12, reconcile.get("actualEdges"));
+    }
+
+    @Test
+    void synchronizeUpdatesExistingVerticesAndDeletesOrphans() {
+        projectionService.synchronize();
+
+        event1.setTitle("Book One Updated");
+        Map<String, Object> updateResult = projectionService.synchronize();
+
+        assertEquals(1, updateResult.get("updatedVertices"));
+        assertEquals(0, updateResult.get("createdVertices"));
+        assertEquals(0, updateResult.get("deletedVertices"));
+        assertEquals(true, projectionService.reconcile().get("consistent"));
+
+        events = List.of(event1);
+        Map<String, Object> deleteResult = projectionService.synchronize();
+
+        assertEquals(1, deleteResult.get("deletedVertices"));
+        assertEquals(12L, deleteResult.get("vertices"));
+        assertEquals(11L, deleteResult.get("edges"));
+        assertEquals(true, projectionService.reconcile().get("consistent"));
+    }
+
+    @Test
+    void inheritedPermissionsUseRoleChainInSingleTraversal() {
+        projectionService.synchronize();
+
+        List<String> adminPermissions = queryService.effectivePermissions("admin");
+        assertEquals(
+                List.of(
+                        "EVENT_CREATE",
+                        "EVENT_DELETE",
+                        "EVENT_READ",
+                        "EVENT_UPDATE",
+                        "ROLE_MANAGE",
+                        "USER_MANAGE"
+                ),
+                adminPermissions
+        );
+        assertEquals(List.of("EVENT_READ"), queryService.effectivePermissions("reader"));
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> queryService.effectivePermissions("missing")
+        );
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+    }
+
+    @Test
+    void neighborsSupportDepthAndDirection() {
+        projectionService.synchronize();
+
+        List<GraphQueryService.NeighborResponse> outNeighbors =
+                queryService.neighbors("user:admin", 1, "out");
+        assertTrue(outNeighbors.stream().anyMatch(n -> n.stableId().equals("role:ADMIN")));
+        assertTrue(outNeighbors.stream().anyMatch(n -> n.stableId().equals("event:event-1")));
+
+        List<GraphQueryService.NeighborResponse> inNeighbors =
+                queryService.neighbors("event:event-1", 1, "in");
+        assertTrue(inNeighbors.stream().anyMatch(n -> n.stableId().equals("user:admin")));
+
+        List<GraphQueryService.NeighborResponse> depthTwo =
+                queryService.neighbors("user:admin", 2, "both");
+        assertTrue(depthTwo.stream().anyMatch(n ->
+                n.stableId().equals("role:LIBRARIAN") && n.depth() == 2));
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> queryService.neighbors("user:admin", 1, "sideways")
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+    }
+
+    @Test
+    void profileReturnsStructuredStepsForConnectedAndIsolatedVertices() {
+        projectionService.synchronize();
+
+        Map<String, Object> profile = queryService.profile("user:admin");
+        assertTrue(profile.containsKey("durationMs"));
+        assertNotNull(profile.get("metrics"));
+        assertTrue(((List<?>) profile.get("steps")).size() > 0);
+
+        graph.traversal().V().drop().iterate();
+        graph.addVertex(T.label, "User", "stableId", "user:isolated");
+        graph.tx().commit();
+
+        Map<String, Object> isolated = queryService.profile("user:isolated");
+        assertTrue(((List<?>) isolated.get("steps")).size() > 0);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> queryService.profile("user:missing")
+        );
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+    }
+
+    @Test
+    void connectedComponentsAndMaxVertexLimit() {
+        projectionService.synchronize();
+
+        List<GraphQueryService.ComponentResponse> components =
+                queryService.connectedComponents();
+        assertFalse(components.isEmpty());
+        int total = components.stream().mapToInt(GraphQueryService.ComponentResponse::size).sum();
+        assertEquals(13, total);
+        assertTrue(components.stream().anyMatch(c ->
+                c.vertices().contains("role:ADMIN") && c.vertices().contains("permission:EVENT_READ")));
+
+        GraphQueryService limited = new GraphQueryService(provider, guard, 1);
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                limited::connectedComponents
+        );
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, exception.getStatusCode());
+    }
+
+    @Test
+    void deepBenchmarkRunsWarmupAndCleansUpTemporaryVertices() {
+        GraphQueryService.BenchmarkResponse response =
+                queryService.benchmarkDeep(10, 5, 3, 1);
+
+        assertEquals(10, response.createdVertices());
+        assertEquals(9, response.createdEdges());
+        assertEquals(1, response.warmupRuns());
+        assertEquals(3, response.measuredRuns());
+        assertEquals(6, response.processedVertices());
+        assertEquals(5, response.processedEdges());
+        assertTrue(response.minMs() <= response.medianMs());
+        assertTrue(response.medianMs() <= response.p95Ms());
+        assertTrue(response.p95Ms() <= response.maxMs());
+
+        long leftover = graph.traversal()
+                .V()
+                .hasLabel("BenchmarkNode")
+                .count()
+                .next();
+        assertEquals(0L, leftover);
+    }
+
+    @Test
+    void statisticsSeparatesDomainAndBenchmarkElements() {
+        projectionService.synchronize();
+
+        Map<String, Object> statistics = queryService.statistics();
+        assertEquals(13L, statistics.get("domainVertices"));
+        assertEquals(12L, statistics.get("domainEdges"));
+        assertEquals(0L, statistics.get("benchmarkVertices"));
+        assertEquals(0L, statistics.get("benchmarkEdges"));
+    }
+
+    private static final class TestGraphProvider extends JanusGraphProvider {
+        private final JanusGraph testGraph;
+
+        private TestGraphProvider(JanusGraph testGraph) {
+            super(
+                    "localhost",
+                    9042,
+                    "datacenter1",
+                    "test",
+                    1,
+                    "QUORUM",
+                    "QUORUM",
+                    new JanusGraphSchemaInitializer()
+            );
+            this.testGraph = testGraph;
+        }
+
+        @Override
+        public synchronized JanusGraph get() {
+            return testGraph;
+        }
+
+        @Override
+        public synchronized boolean isAvailable() {
+            return true;
+        }
+    }
+
+    private static final class FakeEventRepository extends CouchDbEventRepository {
+        private final Supplier<List<Event>> supplier;
+
+        private FakeEventRepository(CouchDbClient couch, Supplier<List<Event>> supplier) {
+            super(couch);
+            this.supplier = supplier;
+        }
+
+        @Override
+        public List<Event> findAll() {
+            return supplier.get();
+        }
+    }
+
+    private static final class FakeCouchDbClient extends CouchDbClient {
+        private Supplier<List<JsonNode>> documents = List::of;
+
+        private FakeCouchDbClient() {
+            super(
+                    "http://localhost:5984",
+                    "admin",
+                    "admin",
+                    "library",
+                    new ObjectMapper()
+            );
+        }
+
+        private void setDocuments(Supplier<List<JsonNode>> documents) {
+            this.documents = documents;
+        }
+
+        @Override
+        public List<JsonNode> findAll(
+                Map<String, Object> selector,
+                List<Map<String, String>> sort,
+                int pageSize
+        ) {
+            return documents.get();
+        }
+    }
+}
