@@ -63,9 +63,10 @@ public class JanusGraphSchemaInitializer {
             }
 
             if (management.getGraphIndex("byEdgeStableId") == null) {
+                // JanusGraph allows unique indexes only on vertices; edge stableId
+                // duplicates are prevented by GraphProjectionService during sync.
                 management.buildIndex("byEdgeStableId", Edge.class)
                         .addKey(stableId)
-                        .unique()
                         .buildCompositeIndex();
             }
 

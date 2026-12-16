@@ -71,11 +71,12 @@ public class GraphController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<GraphQueryService.NeighborResponse>> neighbors(
             @RequestParam String vertexId,
-            @RequestParam(defaultValue = "1") int depth
+            @RequestParam(defaultValue = "1") int depth,
+            @RequestParam(defaultValue = "both") String direction
     ) {
 
         return ResponseEntity.ok(
-                queryService.neighbors(vertexId, depth)
+                queryService.neighbors(vertexId, depth, direction)
         );
     }
 

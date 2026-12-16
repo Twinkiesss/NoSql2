@@ -1,0 +1,93 @@
+﻿{
+    "vertexId":  "user:admin",
+    "query":  "g.V().has(\u0027stableId\u0027, \u0027user:admin\u0027).both().fold().profile()",
+    "index":  "byStableId",
+    "durationMs":  9.205275,
+    "metrics":  "Traversal Metrics\nStep                                                               Count  Traversers       Time (ms)    % Dur\n=============================================================================================================\nGraphStep(vertex,[8360])                                               1           1           0.114     1.24\nJanusGraphMultiQueryStep                                               1           1           3.986    43.30\nJanusGraphNoOpBarrierVertexOnlyStep(2500)                              1           1           0.102     1.12\nJanusGraphVertexStep(BOTH,vertex)                                     17          17           2.351    25.55\n  \\_condition=(EDGE AND visibility:normal)\n  \\_orders=[]\n  \\_isFitted=true\n  \\_isOrdered=true\n  \\_query=SliceQuery[0x60,0x80)\n  \\_multi=true\n  \\_vertices=1\n  optimization                                                                                 0.021\n  backend-query                                                       17                       0.161\n    \\_query=SliceQuery[0x60,0x80)\nFoldStep                                                               1           1           2.650    28.79\n                                            \u003eTOTAL                     -           -           9.205        -",
+    "steps":  [
+                  {
+                      "name":  "GraphStep(vertex,[8360])",
+                      "durationMs":  0.114487,
+                      "counts":  {
+                                     "traverserCount":  1,
+                                     "elementCount":  1
+                                 },
+                      "annotations":  {
+                                          "percentDur":  "1.2437108071187444"
+                                      }
+                  },
+                  {
+                      "name":  "JanusGraphMultiQueryStep",
+                      "durationMs":  3.98603,
+                      "counts":  {
+                                     "traverserCount":  1,
+                                     "elementCount":  1
+                                 },
+                      "annotations":  {
+                                          "percentDur":  "43.30158523238035"
+                                      }
+                  },
+                  {
+                      "name":  "JanusGraphNoOpBarrierVertexOnlyStep(2500)",
+                      "durationMs":  0.102851,
+                      "counts":  {
+                                     "traverserCount":  1,
+                                     "elementCount":  1
+                                 },
+                      "annotations":  {
+                                          "percentDur":  "1.1173050234783861"
+                                      }
+                  },
+                  {
+                      "name":  "JanusGraphVertexStep(BOTH,vertex)",
+                      "durationMs":  2.35184,
+                      "counts":  {
+                                     "traverserCount":  17,
+                                     "elementCount":  17
+                                 },
+                      "annotations":  {
+                                          "condition":  "(EDGE AND visibility:normal)",
+                                          "orders":  "[]",
+                                          "isFitted":  "true",
+                                          "isOrdered":  "true",
+                                          "query":  "SliceQuery[0x60,0x80)",
+                                          "multi":  "true",
+                                          "vertices":  "1",
+                                          "percentDur":  "25.54882933969925"
+                                      },
+                      "nested":  [
+                                     {
+                                         "name":  "optimization",
+                                         "durationMs":  0.02194,
+                                         "counts":  {
+
+                                                    },
+                                         "annotations":  {
+
+                                                         }
+                                     },
+                                     {
+                                         "name":  "backend-query",
+                                         "durationMs":  0.161624,
+                                         "counts":  {
+                                                        "elementCount":  17
+                                                    },
+                                         "annotations":  {
+                                                             "query":  "SliceQuery[0x60,0x80)"
+                                                         }
+                                     }
+                                 ]
+                  },
+                  {
+                      "name":  "FoldStep",
+                      "durationMs":  2.650067,
+                      "counts":  {
+                                     "traverserCount":  1,
+                                     "elementCount":  1
+                                 },
+                      "annotations":  {
+                                          "percentDur":  "28.788569597323274"
+                                      }
+                  }
+              ]
+}

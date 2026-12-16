@@ -7,6 +7,7 @@ import ru.library.event.couch.CouchDbClient;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @Service
@@ -18,10 +19,9 @@ public class CouchDbMigrationService {
     }
 
     public int migrate() {
-        JsonNode all = couch.get("/" + couch.database() + "/_all_docs?include_docs=true&limit=10000");
+        List<JsonNode> documents = couch.findAll(Map.of(), List.of(), 1000);
         int migrated = 0;
-        for (JsonNode row : all.path("rows")) {
-            JsonNode doc = row.path("doc");
+        for (JsonNode doc : documents) {
             if (doc.isMissingNode() || doc.path("_id").asText().startsWith("_design/")) continue;
             if (!"event".equals(doc.path("type").asText()) && !"event".equals(doc.path("docType").asText())) continue;
 

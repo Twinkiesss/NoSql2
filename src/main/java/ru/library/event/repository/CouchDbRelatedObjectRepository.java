@@ -26,11 +26,16 @@ public class CouchDbRelatedObjectRepository {
     }
 
     public List<RelatedObject> findByEventId(String eventId) {
-        JsonNode result = couch.find(
+        List<JsonNode> documents = couch.findAll(
                 Map.of("type", "relatedObject", "eventId", eventId),
-                List.of(Map.of("createdAt", "asc")), 10000, 0, null);
+                List.of(Map.of("createdAt", "asc")),
+                1000
+        );
         List<RelatedObject> objects = new ArrayList<>();
-        result.path("docs").forEach(n -> {
+        documents.forEach(n -> {
+            if (n.has("_deleted")) {
+                return;
+            }
             com.fasterxml.jackson.databind.node.ObjectNode copy = (com.fasterxml.jackson.databind.node.ObjectNode) n.deepCopy();
             copy.remove("_id");
             copy.remove("_rev");
