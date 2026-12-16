@@ -32,17 +32,20 @@ public class AuthService {
     private final UserSettingsService userSettingsService;
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
+    private final GraphAutoSync graphAutoSync;
     private final String adminRegistrationCode;
 
     public AuthService(UserAccountRepository userAccountRepository,
                        UserSettingsService userSettingsService,
                        PasswordEncoder passwordEncoder,
                        AuthenticationManager authenticationManager,
+                       GraphAutoSync graphAutoSync,
                        @Value("${library.admin-registration-code:}") String adminRegistrationCode) {
         this.userAccountRepository = userAccountRepository;
         this.userSettingsService = userSettingsService;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
+        this.graphAutoSync = graphAutoSync;
         this.adminRegistrationCode = adminRegistrationCode;
     }
 
@@ -77,6 +80,7 @@ public class AuthService {
         account.setRole(role);
         userAccountRepository.save(account);
         userSettingsService.getOrCreateDefault(userId);
+        graphAutoSync.requestSync("user-create:" + userId);
         log.info("Account registered: userId={}, role={}", userId, role);
         return toResponse(account);
     }
@@ -108,6 +112,7 @@ public class AuthService {
     public void deleteAccount(String userId) {
         userSettingsService.deleteSettings(userId);
         userAccountRepository.deleteById(userId);
+        graphAutoSync.requestSync("user-delete:" + userId);
         log.info("Account deleted: userId={}", userId);
     }
 

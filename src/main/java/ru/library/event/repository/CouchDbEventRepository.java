@@ -45,9 +45,12 @@ public class CouchDbEventRepository {
     }
 
     public List<Event> findAll() {
-        JsonNode result = couch.find(Map.of("type", "event"), List.of(), 10000, 0, null);
         List<Event> events = new ArrayList<>();
-        result.path("docs").forEach(n -> events.add(fromDocument(n)));
+        for (JsonNode document : couch.findAll(Map.of("type", "event"), List.of(), 1000)) {
+            if (!document.has("_deleted")) {
+                events.add(fromDocument(document));
+            }
+        }
         return events;
     }
 

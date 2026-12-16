@@ -7,9 +7,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import ru.library.event.config.JanusGraphProvider;
 import ru.library.event.service.GraphProjectionService;
 import ru.library.event.service.GraphQueryService;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -20,16 +22,28 @@ public class GraphController {
 
     private final GraphProjectionService projectionService;
     private final GraphQueryService queryService;
+    private final JanusGraphProvider graphProvider;
 
     public GraphController(
             GraphProjectionService projectionService,
-            GraphQueryService queryService
+            GraphQueryService queryService,
+            JanusGraphProvider graphProvider
     ) {
         this.projectionService = projectionService;
         this.queryService = queryService;
+        this.graphProvider = graphProvider;
     }
 
-    // Full reconciliation with source databases
+    @GetMapping("/health")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, Object>> health() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.putAll(graphProvider.status());
+        result.put("lastSync", projectionService.projectionStatus());
+        return ResponseEntity.ok(result);
+    }
+
+    // Incremental synchronization with source databases
 
     @PostMapping("/sync")
     @PreAuthorize("hasRole('ADMIN')")
@@ -37,6 +51,17 @@ public class GraphController {
 
         return ResponseEntity.ok(
                 projectionService.synchronize()
+        );
+    }
+
+    // Read-only reconciliation report against PostgreSQL/CouchDB
+
+    @GetMapping("/reconcile")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, Object>> reconcile() {
+
+        return ResponseEntity.ok(
+                projectionService.reconcile()
         );
     }
 
@@ -114,11 +139,13 @@ public class GraphController {
     public ResponseEntity<GraphQueryService.BenchmarkResponse>
     benchmarkDeep(
             @RequestParam(defaultValue = "1000") int vertices,
-            @RequestParam(defaultValue = "500") int depth
+            @RequestParam(defaultValue = "500") int depth,
+            @RequestParam(defaultValue = "5") int runs,
+            @RequestParam(defaultValue = "1") int warmup
     ) {
 
         return ResponseEntity.ok(
-                queryService.benchmarkDeep(vertices, depth)
+                queryService.benchmarkDeep(vertices, depth, runs, warmup)
         );
     }
 

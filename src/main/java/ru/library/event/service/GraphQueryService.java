@@ -3,39 +3,48 @@ package ru.library.event.service;
 import org.apache.tinkerpop.gremlin.process.computer.traversal.step.map.ConnectedComponent;
 import org.apache.tinkerpop.gremlin.process.traversal.Path;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
+import org.apache.tinkerpop.gremlin.process.traversal.util.Metrics;
 import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalMetrics;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerGraph;
 import org.janusgraph.core.JanusGraph;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import ru.library.event.config.JanusGraphProvider;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.both;
-import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.inV;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.out;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.outE;
 
 @Service
 public class GraphQueryService {
 
-    private final JanusGraph graph;
+    private final JanusGraphProvider graphProvider;
+    private final int maxComponentVertices;
 
-    public GraphQueryService(JanusGraph graph) {
-        this.graph = graph;
+    public GraphQueryService(
+            JanusGraphProvider graphProvider,
+            @Value("${janusgraph.components.max-vertices:10000}") int maxComponentVertices
+    ) {
+        this.graphProvider = graphProvider;
+        this.maxComponentVertices = Math.max(1, maxComponentVertices);
     }
 
     public List<NeighborResponse> neighbors(
@@ -49,174 +58,181 @@ public class GraphQueryService {
             );
         }
 
-        Vertex start = graph.traversal()
-                .V()
-                .has("stableId", stableId)
-                .tryNext()
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Vertex not found: " + stableId
-                ));
+        JanusGraph graph = graphProvider.get();
 
-        List<Path> paths = graph.traversal()
-                .V(start.id())
-                .repeat(both().simplePath())
-                .emit()
-                .times(depth)
-                .path()
-                .toList();
+        return inTransaction(graph, () -> {
+            GraphTraversalSource g = graph.traversal();
 
-        Map<String, NeighborResponse> result = new LinkedHashMap<>();
+            Vertex start = g.V()
+                    .has("stableId", stableId)
+                    .tryNext()
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Vertex not found: " + stableId
+                    ));
 
-        for (Path path : paths) {
-            Object last = path.objects().get(path.size() - 1);
-
-            if (!(last instanceof Vertex vertex)) {
-                continue;
-            }
-
-            String id = stringProperty(vertex, "stableId");
-
-            if (id == null) {
-                continue;
-            }
-
-            int distance = path.size() - 1;
-
-            NeighborResponse neighbor = new NeighborResponse(
-                    id,
-                    vertex.label(),
-                    stringProperty(vertex, "name"),
-                    stringProperty(vertex, "title"),
-                    stringProperty(vertex, "code"),
-                    distance
-            );
-
-            NeighborResponse previous = result.get(id);
-
-            if (previous == null || distance < previous.depth()) {
-                result.put(id, neighbor);
-            }
-        }
-
-        return new ArrayList<>(result.values());
-    }
-
-    public List<String> effectivePermissions(String userId) {
-        String userStableId = "user:" + userId;
-
-        List<Vertex> directRoles = graph.traversal()
-                .V()
-                .has("stableId", userStableId)
-                .out("HAS_ROLE")
-                .toList();
-
-        if (directRoles.isEmpty()) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "User not found in graph. Synchronize graph first."
-            );
-        }
-
-        Set<String> allRoleIds = new LinkedHashSet<>();
-
-        for (Vertex directRole : directRoles) {
-            String directRoleId = stringProperty(directRole, "stableId");
-
-            if (directRoleId != null) {
-                allRoleIds.add(directRoleId);
-            }
-
-            List<Vertex> inheritedRoles = graph.traversal()
-                    .V(directRole.id())
-                    .repeat(out("INHERITS_ROLE").simplePath())
+            List<Path> paths = g.V(start.id())
+                    .repeat(both().simplePath())
                     .emit()
-                    .times(10)
+                    .times(depth)
+                    .path()
                     .toList();
 
-            for (Vertex inherited : inheritedRoles) {
-                String inheritedRoleId =
-                        stringProperty(inherited, "stableId");
+            Map<String, NeighborResponse> result = new LinkedHashMap<>();
 
-                if (inheritedRoleId != null) {
-                    allRoleIds.add(inheritedRoleId);
-                }
-            }
-        }
+            for (Path path : paths) {
+                Object last = path.objects().get(path.size() - 1);
 
-        Set<String> permissions = new LinkedHashSet<>();
-
-        for (String roleId : allRoleIds) {
-            List<String> rolePermissions = graph.traversal()
-                    .V()
-                    .has("stableId", roleId)
-                    .out("GRANTS_PERMISSION")
-                    .<String>values("code")
-                    .toList();
-
-            permissions.addAll(rolePermissions);
-        }
-
-        return permissions.stream()
-                .sorted()
-                .toList();
-    }
-
-    public List<ComponentResponse> connectedComponents() {
-        TinkerGraph computationGraph = TinkerGraph.open();
-
-        try {
-            Map<String, Vertex> copiedVertices = new HashMap<>();
-
-            List<Vertex> sourceVertices = graph.traversal()
-                    .V()
-                    .toList();
-
-            List<Edge> sourceEdges = graph.traversal()
-                    .E()
-                    .toList();
-
-            for (Vertex source : sourceVertices) {
-                Vertex target = computationGraph.addVertex(
-                        T.label,
-                        source.label()
-                );
-
-                source.properties().forEachRemaining(property ->
-                        target.property(property.key(), property.value())
-                );
-
-                String stableId = stringProperty(source, "stableId");
-
-                if (stableId != null) {
-                    copiedVertices.put(stableId, target);
-                }
-            }
-
-            for (Edge source : sourceEdges) {
-                String fromId = stringProperty(
-                        source.outVertex(),
-                        "stableId"
-                );
-
-                String toId = stringProperty(
-                        source.inVertex(),
-                        "stableId"
-                );
-
-                Vertex from = copiedVertices.get(fromId);
-                Vertex to = copiedVertices.get(toId);
-
-                if (from == null || to == null) {
+                if (!(last instanceof Vertex vertex)) {
                     continue;
                 }
 
-                Edge target = from.addEdge(source.label(), to);
+                String id = stringProperty(vertex, "stableId");
 
-                source.properties().forEachRemaining(property ->
-                        target.property(property.key(), property.value())
+                if (id == null) {
+                    continue;
+                }
+
+                int distance = path.size() - 1;
+
+                NeighborResponse neighbor = new NeighborResponse(
+                        id,
+                        vertex.label(),
+                        stringProperty(vertex, "name"),
+                        stringProperty(vertex, "title"),
+                        stringProperty(vertex, "code"),
+                        distance
+                );
+
+                NeighborResponse previous = result.get(id);
+
+                if (previous == null || distance < previous.depth()) {
+                    result.put(id, neighbor);
+                }
+            }
+
+            return new ArrayList<>(result.values());
+        });
+    }
+
+    public List<String> effectivePermissions(String userId) {
+        JanusGraph graph = graphProvider.get();
+
+        return inTransaction(graph, () -> {
+            GraphTraversalSource g = graph.traversal();
+            String userStableId = "user:" + userId;
+
+            boolean hasRole = g.V()
+                    .has("stableId", userStableId)
+                    .out("HAS_ROLE")
+                    .limit(1)
+                    .hasNext();
+
+            if (!hasRole) {
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "User not found in graph. Synchronize graph first."
                 );
             }
+
+            List<String> permissions = g.V()
+                    .has("stableId", userStableId)
+                    .out("HAS_ROLE")
+                    .union(
+                            org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.identity(),
+                            org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__
+                                    .repeat(out("INHERITS_ROLE").simplePath())
+                                    .emit()
+                    )
+                    .out("GRANTS_PERMISSION")
+                    .<String>values("code")
+                    .dedup()
+                    .toList();
+
+            return permissions.stream()
+                    .sorted()
+                    .toList();
+        });
+    }
+
+    public List<ComponentResponse> connectedComponents() {
+        JanusGraph graph = graphProvider.get();
+        TinkerGraph computationGraph = TinkerGraph.open();
+
+        try {
+            inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                Map<String, Vertex> copiedVertices = new HashMap<>();
+
+                List<Vertex> sourceVertices = g.V().toList();
+
+                long domainVertexCount = sourceVertices.stream()
+                        .filter(vertex -> !"BenchmarkNode".equals(vertex.label()))
+                        .count();
+
+                if (domainVertexCount > maxComponentVertices) {
+                    throw new ResponseStatusException(
+                            HttpStatus.PAYLOAD_TOO_LARGE,
+                            "Graph has " + domainVertexCount
+                                    + " vertices; in-memory GraphComputer limit is "
+                                    + maxComponentVertices
+                    );
+                }
+
+                for (Vertex source : sourceVertices) {
+                    if ("BenchmarkNode".equals(source.label())) {
+                        continue;
+                    }
+
+                    Vertex target = computationGraph.addVertex(
+                            T.label,
+                            source.label()
+                    );
+
+                    source.properties().forEachRemaining(property ->
+                            target.property(property.key(), property.value())
+                    );
+
+                    String stableId = stringProperty(source, "stableId");
+
+                    if (stableId != null) {
+                        copiedVertices.put(stableId, target);
+                    }
+                }
+
+                List<Edge> sourceEdges = g.E().toList();
+
+                for (Edge source : sourceEdges) {
+                    if ("BENCHMARK_LINK".equals(source.label())) {
+                        continue;
+                    }
+
+                    String fromId = stringProperty(
+                            source.outVertex(),
+                            "stableId"
+                    );
+
+                    String toId = stringProperty(
+                            source.inVertex(),
+                            "stableId"
+                    );
+
+                    Vertex from = copiedVertices.get(fromId);
+                    Vertex to = copiedVertices.get(toId);
+
+                    if (from == null || to == null) {
+                        continue;
+                    }
+
+                    Edge target = from.addEdge(source.label(), to);
+
+                    source.properties().forEachRemaining(property ->
+                            target.property(property.key(), property.value())
+                    );
+                }
+
+                return null;
+            });
 
             GraphTraversalSource computer =
                     computationGraph.traversal().withComputer();
@@ -263,40 +279,91 @@ public class GraphQueryService {
     }
 
     public Map<String, Object> profile(String stableId) {
-        TraversalMetrics metrics = graph.traversal()
-                .V()
-                .has("stableId", stableId)
-                .both()
-                .profile()
-                .next();
+        JanusGraph graph = graphProvider.get();
 
-        Map<String, Object> result = new LinkedHashMap<>();
+        return inTransaction(graph, () -> {
+            GraphTraversalSource g = graph.traversal();
 
-        result.put(
-                "query",
-                "g.V().has('stableId', '" + stableId + "').both().profile()"
+            Vertex start = g.V()
+                    .has("stableId", stableId)
+                    .tryNext()
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Vertex not found: " + stableId
+                    ));
+
+            TraversalMetrics metrics = g.V(start.id())
+                    .both()
+                    .fold()
+                    .profile()
+                    .next();
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            String safeStableId = stableId.replace("'", "\\'");
+
+            result.put("vertexId", stableId);
+            result.put(
+                    "query",
+                    "g.V().has('stableId', '" + safeStableId + "').both().fold().profile()"
+            );
+            result.put("index", "byStableId");
+            result.put(
+                    "durationMs",
+                    metrics.getDuration(TimeUnit.NANOSECONDS) / 1_000_000.0
+            );
+            result.put("metrics", metrics.toString());
+            result.put(
+                    "steps",
+                    metrics.getMetrics().stream()
+                            .map(this::profileStep)
+                            .toList()
+            );
+            return result;
+        });
+    }
+
+    private Map<String, Object> profileStep(Metrics metrics) {
+        Map<String, Object> step = new LinkedHashMap<>();
+        step.put("name", metrics.getName());
+        step.put("durationMs", metrics.getDuration(TimeUnit.NANOSECONDS) / 1_000_000.0);
+        step.put("counts", new LinkedHashMap<>(metrics.getCounts()));
+
+        Map<String, Object> annotations = new LinkedHashMap<>();
+        metrics.getAnnotations().forEach((key, value) ->
+                annotations.put(key, value == null ? null : String.valueOf(value))
         );
+        step.put("annotations", annotations);
 
-        result.put("index", "byStableId");
-        result.put("metrics", metrics.toString());
-
-        return result;
+        List<Map<String, Object>> nested = metrics.getNested().stream()
+                .map(this::profileStep)
+                .toList();
+        if (!nested.isEmpty()) {
+            step.put("nested", nested);
+        }
+        return step;
     }
 
     public BenchmarkResponse benchmarkDeep(
             int vertices,
-            int depth
+            int depth,
+            int runs,
+            int warmup
     ) {
+        JanusGraph graph = graphProvider.get();
         int safeVertices = Math.max(2, Math.min(5000, vertices));
         int safeDepth = Math.max(1, Math.min(1000, depth));
+        int safeRuns = Math.max(1, Math.min(50, runs));
+        int safeWarmup = Math.max(0, Math.min(20, warmup));
 
         String runId = UUID.randomUUID().toString();
-
-        List<Vertex> nodes = new ArrayList<>();
-
+        Object startVertexId;
         boolean committed = false;
+        int processedVertexCount = 0;
+        int processedEdgeCount = 0;
 
         try {
+            List<Vertex> nodes = new ArrayList<>();
+
             for (int i = 0; i < safeVertices; i++) {
                 Vertex vertex = graph.addVertex(
                         T.label,
@@ -322,64 +389,57 @@ public class GraphQueryService {
                 );
             }
 
+            startVertexId = nodes.get(0).id();
             graph.tx().commit();
             committed = true;
 
-            long started = System.nanoTime();
-
-            List<Path> paths = graph.traversal()
-                    .V(nodes.get(0).id())
-                    .repeat(outE("BENCHMARK_LINK").inV())
-                    .emit()
-                    .times(safeDepth)
-                    .path()
-                    .toList();
-
-            long elapsedNanos = System.nanoTime() - started;
-
-            Set<String> processedVertexIds = new HashSet<>();
-            Set<Object> processedEdgeIds = new HashSet<>();
-
-            for (Path path : paths) {
-                for (Object element : path.objects()) {
-                    if (element instanceof Vertex vertex) {
-                        String vertexId =
-                                stringProperty(vertex, "stableId");
-
-                        if (vertexId != null) {
-                            processedVertexIds.add(vertexId);
-                        }
-
-                    } else if (element instanceof Edge edge) {
-                        processedEdgeIds.add(edge.id());
-                    }
-                }
+            for (int i = 0; i < safeWarmup; i++) {
+                runDeepTraversal(graph, startVertexId, safeDepth);
             }
 
-            double elapsedMs = elapsedNanos / 1_000_000.0;
+            double[] runTimesMs = new double[safeRuns];
+
+            for (int i = 0; i < safeRuns; i++) {
+                TraversalRun run = runDeepTraversal(graph, startVertexId, safeDepth);
+                runTimesMs[i] = run.elapsedNanos() / 1_000_000.0;
+                processedVertexCount = run.processedVertices();
+                processedEdgeCount = run.processedEdges();
+            }
+
+            double[] sorted = Arrays.copyOf(runTimesMs, runTimesMs.length);
+            Arrays.sort(sorted);
+
+            double minMs = sorted[0];
+            double maxMs = sorted[sorted.length - 1];
+            double medianMs = percentile(sorted, 0.5);
+            double p95Ms = percentile(sorted, 0.95);
+            double meanMs = Arrays.stream(sorted).average().orElse(0.0);
 
             return new BenchmarkResponse(
                     safeVertices,
                     safeVertices - 1,
                     safeDepth,
-                    processedVertexIds.size(),
-                    processedEdgeIds.size(),
-                    elapsedMs,
-                    elapsedMs == 0
+                    safeWarmup,
+                    safeRuns,
+                    processedVertexCount,
+                    processedEdgeCount,
+                    medianMs,
+                    minMs,
+                    medianMs,
+                    meanMs,
+                    p95Ms,
+                    maxMs,
+                    medianMs == 0
                             ? 0
-                            : processedVertexIds.size() * 1000.0 / elapsedMs
+                            : processedVertexCount * 1000.0 / medianMs
             );
 
         } catch (Exception exception) {
-            if (!committed) {
-                graph.tx().rollback();
-            }
-
+            rollbackQuietly(graph);
             throw new IllegalStateException(
                     "Deep traversal benchmark failed",
                     exception
             );
-
         } finally {
             if (committed) {
                 try {
@@ -392,29 +452,95 @@ public class GraphQueryService {
                     graph.tx().commit();
 
                 } catch (Exception cleanupException) {
-                    graph.tx().rollback();
+                    rollbackQuietly(graph);
                 }
             }
         }
     }
 
+    private TraversalRun runDeepTraversal(
+            JanusGraph graph,
+            Object startVertexId,
+            int depth
+    ) {
+        Set<Object> processedVertices = ConcurrentHashMap.newKeySet();
+        Set<Object> processedEdges = ConcurrentHashMap.newKeySet();
+        processedVertices.add(startVertexId);
+
+        long started = System.nanoTime();
+
+        graph.traversal()
+                .V(startVertexId)
+                .repeat(
+                        outE("BENCHMARK_LINK")
+                                .sideEffect(traverser ->
+                                        processedEdges.add(traverser.get().id())
+                                )
+                                .inV()
+                                .sideEffect(traverser ->
+                                        processedVertices.add(traverser.get().id())
+                                )
+                )
+                .emit()
+                .times(depth)
+                .iterate();
+
+        long elapsedNanos = System.nanoTime() - started;
+        graph.tx().commit();
+
+        return new TraversalRun(
+                elapsedNanos,
+                processedVertices.size(),
+                processedEdges.size()
+        );
+    }
+
+    private double percentile(double[] sorted, double quantile) {
+        if (sorted.length == 1) {
+            return sorted[0];
+        }
+        double position = quantile * (sorted.length - 1);
+        int lower = (int) Math.floor(position);
+        int upper = (int) Math.ceil(position);
+        if (lower == upper) {
+            return sorted[lower];
+        }
+        double fraction = position - lower;
+        return sorted[lower] + (sorted[upper] - sorted[lower]) * fraction;
+    }
+
     public Map<String, Object> statistics() {
-        Map<String, Object> result = new LinkedHashMap<>();
+        JanusGraph graph = graphProvider.get();
 
-        result.put(
-                "vertices",
-                graph.traversal().V().count().next()
-        );
+        return inTransaction(graph, () -> {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("vertices", graph.traversal().V().count().next());
+            result.put("edges", graph.traversal().E().count().next());
+            result.put("backend", "ScyllaDB");
+            result.put("database", "JanusGraph");
+            return result;
+        });
+    }
 
-        result.put(
-                "edges",
-                graph.traversal().E().count().next()
-        );
+    private <T> T inTransaction(JanusGraph graph, Supplier<T> action) {
+        try {
+            T result = action.get();
+            graph.tx().commit();
+            return result;
+        } catch (RuntimeException | Error exception) {
+            rollbackQuietly(graph);
+            throw exception;
+        }
+    }
 
-        result.put("backend", "ScyllaDB");
-        result.put("database", "JanusGraph");
-
-        return result;
+    private void rollbackQuietly(JanusGraph graph) {
+        try {
+            if (graph.tx().isOpen()) {
+                graph.tx().rollback();
+            }
+        } catch (Exception ignored) {
+            // Preserve the original exception.
+        }
     }
 
     private String stringProperty(
@@ -427,7 +553,8 @@ public class GraphQueryService {
             return null;
         }
 
-        return String.valueOf(iterator.next().value());
+        Object value = iterator.next().value();
+        return value == null ? null : String.valueOf(value);
     }
 
     public record NeighborResponse(
@@ -451,10 +578,24 @@ public class GraphQueryService {
             int createdVertices,
             int createdEdges,
             int requestedDepth,
+            int warmupRuns,
+            int measuredRuns,
             int processedVertices,
             int processedEdges,
             double elapsedMs,
+            double minMs,
+            double medianMs,
+            double meanMs,
+            double p95Ms,
+            double maxMs,
             double verticesPerSecond
+    ) {
+    }
+
+    private record TraversalRun(
+            long elapsedNanos,
+            int processedVertices,
+            int processedEdges
     ) {
     }
 }

@@ -28,6 +28,7 @@ public class EventService {
     private final CouchDbActionService actionService;
     private final EtcdQueryCacheService queryCache;
     private final CouchDbClient couch;
+    private final GraphAutoSync graphAutoSync;
     private final String replicaUrl;
     private final String username;
     private final String password;
@@ -37,6 +38,7 @@ public class EventService {
                         CouchDbActionService actionService,
                         EtcdQueryCacheService queryCache,
                         CouchDbClient couch,
+                        GraphAutoSync graphAutoSync,
                         @Value("${couchdb.replica-url}") String replicaUrl,
                         @Value("${couchdb.username}") String username,
                         @Value("${couchdb.password}") String password) {
@@ -45,6 +47,7 @@ public class EventService {
         this.actionService = actionService;
         this.queryCache = queryCache;
         this.couch = couch;
+        this.graphAutoSync = graphAutoSync;
         this.replicaUrl = replicaUrl;
         this.username = username;
         this.password = password;
@@ -56,6 +59,7 @@ public class EventService {
         Event saved = eventRepository.saveWithRevision(event);
         invalidateSearchCache();
         actionService.log(actorId, "CREATE", saved.getId());
+        graphAutoSync.requestSync("event-create:" + saved.getId());
         log.info("Event created in CouchDB: id={}, by={}", saved.getId(), actorId);
         return saved;
     }
@@ -72,6 +76,7 @@ public class EventService {
         Event saved = eventRepository.saveWithRevision(event);
         invalidateSearchCache();
         actionService.log(actorId, "UPDATE", saved.getId());
+        graphAutoSync.requestSync("event-update:" + saved.getId());
         return saved;
     }
 
@@ -81,6 +86,7 @@ public class EventService {
         eventRepository.delete(id, existing.getRev());
         invalidateSearchCache();
         actionService.log(actorId, "DELETE", id);
+        graphAutoSync.requestSync("event-delete:" + id);
     }
 
     // ---------- views / copies ----------
@@ -105,6 +111,7 @@ public class EventService {
         event.setAvailableCopies(event.getAvailableCopies() - 1);
         eventRepository.saveWithRevision(event);
         invalidateSearchCache();
+        graphAutoSync.requestSync("event-reserve:" + eventId);
         return 1;
     }
 
@@ -114,6 +121,7 @@ public class EventService {
         event.setAvailableCopies(event.getAvailableCopies() + 1);
         eventRepository.saveWithRevision(event);
         invalidateSearchCache();
+        graphAutoSync.requestSync("event-release:" + eventId);
         return 1;
     }
 
