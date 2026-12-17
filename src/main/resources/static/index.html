@@ -133,6 +133,16 @@
         .auth-form button { margin-top: 6px; padding: 10px; border: none; border-radius: 5px; background: #3498db; color: #fff; font-weight: 600; cursor: pointer; }
         .auth-error { min-height: 20px; margin-top: 12px; color: #e74c3c; font-size: 13px; text-align: center; }
         .input-readonly { background: var(--readonly-bg); color: var(--readonly-text); }
+        .recommendations-content { padding: 16px 20px; display: grid; gap: 16px; }
+        .rec-genre-group { background: var(--form-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+        .rec-genre-title { font-size: 14px; font-weight: 700; color: var(--label); margin-bottom: 8px; display: flex; justify-content: space-between; gap: 10px; }
+        .rec-books { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+        .rec-book { background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+        .rec-book-title { font-weight: 600; font-size: 14px; }
+        .rec-book-meta { font-size: 12px; color: var(--muted); }
+        .rec-genres { display: flex; flex-wrap: wrap; gap: 4px; }
+        .rec-genre-badge { background: #3498db; color: #fff; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+        .rec-score { background: #27ae60; color: #fff; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 700; }
     </style>
 </head>
 <body>
@@ -190,6 +200,7 @@
 <div id="app-content" hidden>
     <nav>
         <button class="active" onclick="showSection('events', this)">Каталог</button>
+        <button id="nav-recommendations" onclick="showSection('recommendations', this)">Рекомендации</button>
         <button id="nav-orders" onclick="showSection('orders', this)">Мои заказы</button>
         <button id="nav-temp" onclick="showSection('temp', this)">Временные заявки</button>
         <button id="nav-stats" onclick="showSection('stats', this)" hidden>Статистика</button>
@@ -216,6 +227,10 @@
                     <div class="form-group">
                         <label for="event-category">Категория</label>
                         <input id="event-category" maxlength="255" required />
+                    </div>
+                    <div class="form-group">
+                        <label for="event-genres">Жанры (через запятую)</label>
+                        <input id="event-genres" placeholder="роман, классика, драма" />
                     </div>
                     <div class="form-group">
                         <label for="event-copies">Копий</label>
@@ -269,6 +284,19 @@
                     </select>
                 </div>
                 <div id="book-details" class="form-message"></div>
+            </div>
+        </div>
+
+        <!-- RECOMMENDATIONS -->
+        <div id="recommendations" class="section">
+            <div class="card">
+                <div class="card-header">
+                    <h2>Рекомендации по жанрам</h2>
+                    <button class="btn btn-primary" onclick="loadRecommendations()">Обновить</button>
+                </div>
+                <div id="recommendations-content" class="recommendations-content">
+                    <div class="empty">Откройте несколько книг в каталоге, чтобы получить рекомендации по жанрам.</div>
+                </div>
             </div>
         </div>
 
@@ -489,6 +517,7 @@
         document.getElementById(id).classList.add('active');
         btn.classList.add('active');
         if (id === 'events') { loadEvents(); populateCategoryFilter(); }
+        if (id === 'recommendations') loadRecommendations();
         if (id === 'orders') loadOrders();
         if (id === 'temp') loadTempRequests();
         if (id === 'stats') loadGlobalStatistics();
@@ -864,10 +893,14 @@
         showEventFormMessage('', '');
 
         try {
+            const genresRaw = document.getElementById('event-genres').value;
+            const genres = genresRaw.split(',')
+                .map(x => x.trim())
+                .filter(Boolean);
             await api('/api/events', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title, description, author, category, availableCopies })
+                body: JSON.stringify({ title, description, author, category, availableCopies, genres, rating: 0 })
             });
             form.reset();
             document.getElementById('event-copies').value = '1';
@@ -879,6 +912,56 @@
         } finally {
             submitButton.disabled = false;
             submitButton.textContent = 'Добавить книгу';
+        }
+    }
+
+    async function loadRecommendations() {
+        if (!currentUser) return;
+        const box = document.getElementById('recommendations-content');
+        box.innerHTML = '<div class="empty">Загружаем рекомендации...</div>';
+        try {
+            const recs = await api(`/api/graph/recommendations/${currentUser.userId}`);
+            if (!Array.isArray(recs) || !recs.length) {
+                box.innerHTML = '<div class="empty">Откройте несколько книг в каталоге, чтобы получить рекомендации по жанрам.</div>';
+                return;
+            }
+
+            const genreMap = new Map();
+            recs.forEach(rec => {
+                const genres = Array.isArray(rec.genres) && rec.genres.length
+                    ? rec.genres
+                    : (rec.matchedGenres || []);
+                genres.forEach(genre => {
+                    if (!genreMap.has(genre)) genreMap.set(genre, []);
+                    genreMap.get(genre).push(rec);
+                });
+            });
+
+            const html = [...genreMap.entries()]
+                .map(([genre, books]) => `
+                    <div class="rec-genre-group">
+                        <div class="rec-genre-title">
+                            <span>Жанровая компонента: ${esc(genre)}</span>
+                            <span class="rec-score">${books.length}</span>
+                        </div>
+                        <div class="rec-books">
+                            ${books.map(book => `
+                                <div class="rec-book">
+                                    <div class="rec-book-title">${esc(book.title || 'Без названия')}</div>
+                                    <div class="rec-book-meta">${esc(book.author || '')}${book.category ? ' · ' + esc(book.category) : ''}</div>
+                                    <div class="rec-genres">
+                                        ${(book.genres || book.matchedGenres || []).map(g => `<span class="rec-genre-badge">${esc(g)}</span>`).join('')}
+                                    </div>
+                                    <div class="rec-book-meta">Совпадений: <strong>${book.score}</strong></div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `).join('');
+
+            box.innerHTML = html;
+        } catch (error) {
+            box.innerHTML = `<div class="empty">${esc(error.message || 'Не удалось загрузить рекомендации')}</div>`;
         }
     }
 
@@ -902,8 +985,12 @@
             // просмотр не критичен — карточку всё равно показываем
         }
         box.className = 'form-message success';
+        const genresText = Array.isArray(book.genres) && book.genres.length
+            ? `<br>Жанры: ${book.genres.map(g => `<span class="rec-genre-badge">${esc(g)}</span>`).join(' ')}`
+            : '';
         box.innerHTML = `<strong>${esc(book.title)}</strong> &mdash; ${esc(book.author)}, ${esc(book.category)}. ` +
             `Копий: ${book.availableCopies}, просмотров: ${viewCount}. ` +
+            `${genresText}` +
             `<small>${esc(book.description || '')}</small>`;
         // обновляем число просмотров в строке таблицы без полной перезагрузки
         const row = btn ? btn.closest('tr') : null;

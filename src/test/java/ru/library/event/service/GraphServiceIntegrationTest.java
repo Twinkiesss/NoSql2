@@ -75,10 +75,12 @@ class GraphServiceIntegrationTest {
         event1 = new Event("Book One", "Description", "Author One", "Category", 3);
         event1.setId("event-1");
         event1.setCreatedAt(LocalDateTime.of(2026, 1, 3, 12, 0));
+        event1.setGenres(List.of("drama"));
 
         event2 = new Event("Book Two", "Description", "Author Two", "Category", 1);
         event2.setId("event-2");
         event2.setCreatedAt(LocalDateTime.of(2026, 1, 4, 12, 0));
+        event2.setGenres(List.of("drama"));
 
         ObjectMapper mapper = new ObjectMapper();
         createAction1 = mapper.createObjectNode();
@@ -139,19 +141,19 @@ class GraphServiceIntegrationTest {
 
         assertEquals("synchronized", result.get("status"));
         assertEquals("incremental-upsert", result.get("syncMode"));
-        assertEquals(13L, result.get("vertices"));
-        assertEquals(12L, result.get("edges"));
-        assertEquals(13, result.get("createdVertices"));
-        assertEquals(12, result.get("createdEdges"));
+        assertEquals(14L, result.get("vertices"));
+        assertEquals(14L, result.get("edges"));
+        assertEquals(14, result.get("createdVertices"));
+        assertEquals(14, result.get("createdEdges"));
         assertEquals(2, result.get("createdEventRelations"));
 
         Map<String, Object> reconcile = projectionService.reconcile();
         assertEquals("consistent", reconcile.get("status"));
         assertEquals(true, reconcile.get("consistent"));
-        assertEquals(13, reconcile.get("expectedVertices"));
-        assertEquals(13, reconcile.get("actualVertices"));
-        assertEquals(12, reconcile.get("expectedEdges"));
-        assertEquals(12, reconcile.get("actualEdges"));
+        assertEquals(14, reconcile.get("expectedVertices"));
+        assertEquals(14, reconcile.get("actualVertices"));
+        assertEquals(14, reconcile.get("expectedEdges"));
+        assertEquals(14, reconcile.get("actualEdges"));
     }
 
     @Test
@@ -170,8 +172,8 @@ class GraphServiceIntegrationTest {
         Map<String, Object> deleteResult = projectionService.synchronize();
 
         assertEquals(1, deleteResult.get("deletedVertices"));
-        assertEquals(12L, deleteResult.get("vertices"));
-        assertEquals(11L, deleteResult.get("edges"));
+        assertEquals(13L, deleteResult.get("vertices"));
+        assertEquals(12L, deleteResult.get("edges"));
         assertEquals(true, projectionService.reconcile().get("consistent"));
     }
 
@@ -256,7 +258,7 @@ class GraphServiceIntegrationTest {
                 queryService.connectedComponents();
         assertFalse(components.isEmpty());
         int total = components.stream().mapToInt(GraphQueryService.ComponentResponse::size).sum();
-        assertEquals(13, total);
+        assertEquals(14, total);
         assertTrue(components.stream().anyMatch(c ->
                 c.vertices().contains("role:ADMIN") && c.vertices().contains("permission:EVENT_READ")));
 
@@ -319,8 +321,8 @@ class GraphServiceIntegrationTest {
         projectionService.synchronize();
 
         Map<String, Object> statistics = queryService.statistics();
-        assertEquals(13L, statistics.get("domainVertices"));
-        assertEquals(12L, statistics.get("domainEdges"));
+        assertEquals(14L, statistics.get("domainVertices"));
+        assertEquals(14L, statistics.get("domainEdges"));
         assertEquals(0L, statistics.get("benchmarkVertices"));
         assertEquals(0L, statistics.get("benchmarkEdges"));
     }
