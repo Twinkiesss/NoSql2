@@ -292,6 +292,29 @@ class GraphServiceIntegrationTest {
     }
 
     @Test
+    void deepBenchmarkSuiteRunsSeveralDepthsOnOneChainAndCleansUp() {
+        GraphQueryService.BenchmarkSuiteResponse response =
+                queryService.benchmarkDeepSuite(10, List.of(2, 5), 3, 1);
+
+        assertEquals(10, response.createdVertices());
+        assertEquals(9, response.createdEdges());
+        assertEquals(1, response.warmupRuns());
+        assertEquals(3, response.measuredRuns());
+        assertEquals(2, response.results().size());
+        assertEquals(3, response.results().get(0).processedVertices());
+        assertEquals(2, response.results().get(0).processedEdges());
+        assertEquals(6, response.results().get(1).processedVertices());
+        assertEquals(5, response.results().get(1).processedEdges());
+
+        long leftover = graph.traversal()
+                .V()
+                .hasLabel("BenchmarkNode")
+                .count()
+                .next();
+        assertEquals(0L, leftover);
+    }
+
+    @Test
     void statisticsSeparatesDomainAndBenchmarkElements() {
         projectionService.synchronize();
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Эксперимент: глубокий обход разреженного графа (цепочка) через /api/graph/benchmark/deep."""
+"""Эксперимент: глубокий обход разреженного графа (цепочка) через /api/graph/benchmark/suite."""
 import argparse
 import base64
 import csv
@@ -26,7 +26,7 @@ def call(base, path, auth, method="GET"):
         headers={"Authorization": auth, "Accept": "application/json"},
     )
     try:
-        with urlopen(req, timeout=300) as resp:
+        with urlopen(req, timeout=900) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw.strip() else None
     except HTTPError as e:
@@ -41,10 +41,10 @@ def main():
     p.add_argument("--base-url", default="http://localhost:8081")
     p.add_argument("--user", default="admin")
     p.add_argument("--password", default="admin123")
-    p.add_argument("--vertices", type=int_list, default=int_list("1000"))
-    p.add_argument("--depths", type=int_list, default=int_list("100,300,600,900"))
-    p.add_argument("--runs", type=int, default=5)
-    p.add_argument("--warmup", type=int, default=1)
+    p.add_argument("--vertices", type=int_list, default=int_list("5000"))
+    p.add_argument("--depths", type=int_list, default=int_list("100,500,1000,2000,4000"))
+    p.add_argument("--runs", type=int, default=50)
+    p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--output", default="graph-deep-experiment-results.csv")
     p.add_argument("--json-output", default="")
     a = p.parse_args()
@@ -60,36 +60,52 @@ def main():
     rows, raw = [], []
     problems = []
     for vertices in a.vertices:
-        for depth in a.depths:
-            q = urlencode({"vertices": vertices, "depth": depth, "runs": a.runs, "warmup": a.warmup})
-            t0 = time.perf_counter()
-            r = api("/api/graph/benchmark/deep?" + q, "POST")
-            wall_ms = (time.perf_counter() - t0) * 1000
-            raw.append(r)
+        q = urlencode({
+            "vertices": vertices,
+            "depths": ",".join(str(d) for d in a.depths),
+            "runs": a.runs,
+            "warmup": a.warmup,
+        })
+        t0 = time.perf_counter()
+        suite = api("/api/graph/benchmark/suite?" + q, "POST")
+        wall_ms = (time.perf_counter() - t0) * 1000
+        raw.append(suite)
 
+        for point in suite.get("results", []):
+            depth = point.get("depth")
             ev = min(depth + 1, vertices)
             ee = min(depth, vertices - 1)
-            if r.get("processedVertices") != ev or r.get("processedEdges") != ee:
-                problems.append(f"vertices={vertices}, depth={depth}: V={r.get('processedVertices')}, E={r.get('processedEdges')}, ожидалось V={ev}, E={ee}")
+            pv = point.get("processedVertices")
+            pe = point.get("processedEdges")
+            if pv != ev or pe != ee:
+                problems.append(
+                    f"vertices={vertices}, depth={depth}: V={pv}, E={pe}, ожидалось V={ev}, E={ee}"
+                )
 
-            rows.append({
-                "vertices": r.get("createdVertices"),
-                "depth": r.get("requestedDepth"),
-                "warmup": r.get("warmupRuns"),
-                "runs": r.get("measuredRuns"),
-                "processedVertices": r.get("processedVertices"),
-                "processedEdges": r.get("processedEdges"),
-                "minMs": round(r.get("minMs", 0), 3),
-                "medianMs": round(r.get("medianMs", 0), 3),
-                "meanMs": round(r.get("meanMs", 0), 3),
-                "p95Ms": round(r.get("p95Ms", 0), 3),
-                "maxMs": round(r.get("maxMs", 0), 3),
-                "verticesPerSecond": round(r.get("verticesPerSecond", 0), 2),
+            row = {
+                "vertices": suite.get("createdVertices"),
+                "depth": depth,
+                "warmup": suite.get("warmupRuns"),
+                "runs": suite.get("measuredRuns"),
+                "processedVertices": pv,
+                "processedEdges": pe,
+                "minMs": round(point.get("minMs", 0), 3),
+                "medianMs": round(point.get("medianMs", 0), 3),
+                "meanMs": round(point.get("meanMs", 0), 3),
+                "p95Ms": round(point.get("p95Ms", 0), 3),
+                "maxMs": round(point.get("maxMs", 0), 3),
+                "verticesPerSecond": round(point.get("verticesPerSecond", 0), 2),
+                "setupMs": round(suite.get("setupMs", 0), 3),
+                "cleanupMs": round(suite.get("cleanupMs", 0), 3),
                 "wallMs": round(wall_ms, 3),
                 "recordedAt": datetime.now(timezone.utc).isoformat(),
-            })
-            print(f"vertices={vertices} depth={depth}: V={r.get('processedVertices')} E={r.get('processedEdges')} "
-                  f"median={rows[-1]['medianMs']}ms p95={rows[-1]['p95Ms']}ms")
+            }
+            rows.append(row)
+            print(
+                f"vertices={vertices} depth={depth}: V={pv} E={pe} "
+                f"median={row['medianMs']}ms p95={row['p95Ms']}ms "
+                f"setup={row['setupMs']}ms cleanup={row['cleanupMs']}ms"
+            )
 
     with Path(a.output).open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))

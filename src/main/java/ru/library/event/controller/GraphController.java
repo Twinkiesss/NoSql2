@@ -11,6 +11,7 @@ import ru.library.event.config.JanusGraphProvider;
 import ru.library.event.service.GraphProjectionService;
 import ru.library.event.service.GraphQueryService;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -147,6 +148,26 @@ public class GraphController {
 
         return ResponseEntity.ok(
                 queryService.benchmarkDeep(vertices, depth, runs, warmup)
+        );
+    }
+
+    @PostMapping("/benchmark/suite")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<GraphQueryService.BenchmarkSuiteResponse>
+    benchmarkSuite(
+            @RequestParam(defaultValue = "1000") int vertices,
+            @RequestParam(defaultValue = "100,300,600,900") String depths,
+            @RequestParam(defaultValue = "20") int runs,
+            @RequestParam(defaultValue = "3") int warmup
+    ) {
+        List<Integer> depthList = Arrays.stream(depths.split(","))
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .map(Integer::parseInt)
+                .toList();
+
+        return ResponseEntity.ok(
+                queryService.benchmarkDeepSuite(vertices, depthList, runs, warmup)
         );
     }
 

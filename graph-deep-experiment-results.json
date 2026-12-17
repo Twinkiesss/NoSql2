@@ -1,0 +1,89 @@
+[
+  {
+    "createdVertices": 5000,
+    "createdEdges": 4999,
+    "warmupRuns": 5,
+    "measuredRuns": 50,
+    "setupMs": 5975.751972,
+    "cleanupMs": 24694.490918,
+    "results": [
+      {
+        "depth": 100,
+        "processedVertices": 101,
+        "processedEdges": 100,
+        "minMs": 1.103947,
+        "medianMs": 2.046993,
+        "meanMs": 2.863808,
+        "p95Ms": 6.0217456999999985,
+        "maxMs": 15.270541,
+        "verticesPerSecond": 49340.66701742507
+      },
+      {
+        "depth": 500,
+        "processedVertices": 501,
+        "processedEdges": 500,
+        "minMs": 2.898977,
+        "medianMs": 3.6287145,
+        "meanMs": 4.3291897,
+        "p95Ms": 7.153236549999998,
+        "maxMs": 13.029865,
+        "verticesPerSecond": 138065.42234171357
+      },
+      {
+        "depth": 1000,
+        "processedVertices": 1001,
+        "processedEdges": 1000,
+        "minMs": 5.967273,
+        "medianMs": 7.927793,
+        "meanMs": 8.40560788,
+        "p95Ms": 13.108829699999996,
+        "maxMs": 15.40078,
+        "verticesPerSecond": 126264.64893823539
+      },
+      {
+        "depth": 2000,
+        "processedVertices": 2001,
+        "processedEdges": 2000,
+        "minMs": 10.947085,
+        "medianMs": 13.5769015,
+        "meanMs": 13.429543,
+        "p95Ms": 16.332182449999998,
+        "maxMs": 17.20005,
+        "verticesPerSecond": 147382.67048634036
+      },
+      {
+        "depth": 3000,
+        "processedVertices": 3001,
+        "processedEdges": 3000,
+        "minMs": 17.379607,
+        "medianMs": 19.0337565,
+        "meanMs": 19.92834378,
+        "p95Ms": 24.564986499999996,
+        "maxMs": 28.229378,
+        "verticesPerSecond": 157667.24766075474
+      },
+      {
+        "depth": 4000,
+        "processedVertices": 4001,
+        "processedEdges": 4000,
+        "minMs": 22.568176,
+        "medianMs": 26.366832000000002,
+        "meanMs": 27.60157104,
+        "p95Ms": 33.13740154999999,
+        "maxMs": 37.614871,
+        "verticesPerSecond": 151743.6755390257
+      },
+      {
+        "depth": 5000,
+        "processedVertices": 5000,
+        "processedEdges": 4999,
+        "minMs": 29.507733,
+        "medianMs": 34.729944,
+        "meanMs": 40.98577014000001,
+        "p95Ms": 76.72099399999999,
+        "maxMs": 91.905457,
+        "verticesPerSecond": 143967.98336329017
+      }
+    ]
+  }
+]

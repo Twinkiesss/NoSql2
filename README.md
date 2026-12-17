@@ -28,6 +28,7 @@
     - [6. Настройки ScyllaDB и согласованности](#6-настройки-scylladb-и-согласованности)
     - [7. Эксперимент с глубоким обходом](#7-эксперимент-с-глубоким-обходом)
     - [8. Ограничения и что стоит доработать](#8-ограничения-и-что-стоит-доработать)
+    - [9. Проведённый эксперимент по эффективности](#9-проведённый-эксперимент-по-эффективности)
 
 ## Технологии
 
@@ -144,7 +145,7 @@ Endpoint: `GET /api/statistics/orders?refresh=false|true` (только ADMIN).
 
 ## 1. Кластер из трёх узлов
 
-Требуется Docker с доступной памятью. Кластер использует replication factor 3 и NetworkTopologyStrategy для `datacenter1`.
+Требуется Docker с доступной памятью. Кластер использует replication factor 3 и NetworkTopologyStrategy для `datacenter1`. В `docker-compose.yml` Scylla-узлы запускаются с `--reactor-backend epoll`, чтобы не зависеть от лимита `/proc/sys/fs/aio-max-nr` в Docker Desktop/WSL2; если на вашей машине используется linux-aio и контейнер падает с `Could not setup Async I/O`, дополнительно выполните `wsl -d docker-desktop sysctl -w fs.aio-max-nr=1048576` и перезапустите Scylla-контейнеры.
 
 ```powershell
 docker compose up -d postgres etcd couchdb1 couchdb2 scylla1 scylla2 scylla3
@@ -684,7 +685,8 @@ curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 | `GET /api/graph/users/{userId}/permissions` | ADMIN или сам пользователь | Унаследованные права пользователя (список кодов, отсортирован) |
 | `GET /api/graph/components` | ADMIN | Компоненты связности через TinkerPop GraphComputer (лимит `JANUSGRAPH_COMPONENTS_MAX_VERTICES`) |
 | `GET /api/graph/profile?vertexId=user:admin` | ADMIN | Структурированный `profile()` обхода соседей и проверка использования индекса |
-| `POST /api/graph/benchmark/deep?vertices=1000&depth=900&runs=5&warmup=1` | ADMIN | Эксперимент с глубоким обходом разреженного графа (warmup + серия замеров) |
+| `POST /api/graph/benchmark/deep?vertices=1000&depth=900&runs=5&warmup=1` | ADMIN | Одиночный замер глубокого обхода разреженного графа (warmup + серия замеров) |
+| `POST /api/graph/benchmark/suite?vertices=5000&depths=100,500,1000,2000,3000,4000,5000&runs=50&warmup=5` | ADMIN | Серия глубин на одном временном графе; возвращает `setupMs`, `cleanupMs` и результаты по каждой глубине |
 | `GET /api/graph/statistics` | ADMIN | Общее количество и отдельные счётчики доменных/benchmark вершин и рёбер, имена backend/database |
 
 Пример проверки:
@@ -734,30 +736,32 @@ python graph_api_check.py
 Эксперимент с разреженным графом:
 
 ```powershell
-python graph_deep_experiment.py --vertices 1000 --depths 100,300,600,900 --runs 5 --warmup 1
+python graph_deep_experiment.py `
+  --vertices 5000 `
+  --depths 100,500,1000,2000,3000,4000,5000 `
+  --runs 50 `
+  --warmup 5
 ```
 
-Скрипт выполняет `POST /api/graph/benchmark/deep` для указанных конфигураций, проверяет ожидаемое количество обработанных вершин/рёбер (`min(depth+1, vertices)` и `min(depth, vertices-1)` для цепочки), сохраняет `graph-deep-experiment-results.csv` с задержками `min/median/mean/p95/max`, счётчиками обработанных вершин/рёбер и `verticesPerSecond`, а после прогонов проверяет через `/api/graph/statistics`, что временные benchmark-вершины и рёбра удалены. Для сохранения полных JSON-ответов используется `--json-output graph-deep-experiment-results.json`.
+Скрипт вызывает `POST /api/graph/benchmark/suite` для каждого размера графа: создаётся один временный граф-цепочка, на нём последовательно измеряются все указанные глубины. Скрипт проверяет ожидаемое количество обработанных вершин/рёбер (`min(depth+1, vertices)` и `min(depth, vertices-1)`), сохраняет `graph-deep-experiment-results.csv` с задержками `min/median/mean/p95/max`, счётчиками обработанных вершин/рёбер, `verticesPerSecond`, `setupMs`, `cleanupMs`, а после прогонов проверяет через `/api/graph/statistics`, что временные benchmark-вершины и рёбра удалены. Для сохранения полных JSON-ответов используется `--json-output graph-deep-experiment-results.json`.
 
-`POST /api/graph/benchmark/deep?vertices=N&depth=D&runs=R&warmup=W`:
+`POST /api/graph/benchmark/suite?vertices=N&depths=D1,D2,...&runs=R&warmup=W`:
 
-1. Ограничивает параметры: `vertices` от 2 до 5000, `depth` от 1 до 1000, `runs` от 1 до 50 (по умолчанию 5), `warmup` от 0 до 20 (по умолчанию 1).
-2. Создаёт в транзакции `N` вершин `BenchmarkNode` и цепочку из `N-1` рёбер `BENCHMARK_LINK` (разреженный граф степени ~2 с уникальным `runId`), после чего фиксирует транзакцию.
-3. Выполняет `W` прогревочных обходов (не учитываются в статистике), затем `R` замеров Gremlin-обхода `repeat(outE('BENCHMARK_LINK').sideEffect(...).inV().sideEffect(...)).emit().times(depth)` без материализации `.path()`; после каждого замера транзакция закрывается, чтобы не смешивать кэш транзакций.
-4. Возвращает:
-   - `createdVertices`, `createdEdges`, `requestedDepth`;
-   - `warmupRuns`, `measuredRuns`;
-   - `processedVertices`, `processedEdges` — число уникальных вершин и рёбер, пройденных обходом (включая стартовую вершину);
-   - `elapsedMs` (равен `medianMs` для обратной совместимости), `minMs`, `medianMs`, `meanMs`, `p95Ms`, `maxMs`;
-   - `verticesPerSecond`, рассчитанный по медианной задержке.
-5. После замеров делает `commit()` и в `finally` удаляет вершины с `benchmarkRunId=runId` через индекс `byBenchmarkRunId`, затем делает отдельный `commit()`.
+1. Ограничивает параметры: `vertices` от 2 до 20 000, глубина от 1 до 10 000, `runs` от 1 до 100, `warmup` от 0 до 50. Для одиночного `/benchmark/deep` ограничения аналогичные по вершинам/глубине.
+2. Создаёт в транзакции `N` вершин `BenchmarkNode` и цепочку из `N-1` рёбер `BENCHMARK_LINK` (разреженный граф степени ~2 с уникальным `runId`) один раз на весь набор глубин, фиксирует транзакцию и отдельно измеряет `setupMs`.
+3. Для каждой глубины выполняет `W` прогревочных обходов (не учитываются), затем `R` замеров Gremlin-обхода `repeat(outE('BENCHMARK_LINK').sideEffect(...).inV().sideEffect(...)).emit().times(depth)` без материализации `.path()`; счётчики вершин/рёбер — лёгкие инкременты, после каждого замера транзакция закрывается, чтобы не смешивать кэш.
+4. Возвращает `createdVertices`, `createdEdges`, `warmupRuns`, `measuredRuns`, `setupMs`, `cleanupMs` и список `results` по глубинам с полями `depth`, `processedVertices`, `processedEdges`, `minMs`, `medianMs`, `meanMs`, `p95Ms`, `maxMs`, `verticesPerSecond`.
+5. После всех глубин удаляет вершины с `benchmarkRunId=runId` через индекс `byBenchmarkRunId`, делает `commit()` и отдельно измеряет `cleanupMs`.
+
+`POST /api/graph/benchmark/deep?vertices=N&depth=D&runs=R&warmup=W` оставлен для одиночного замера: он создаёт цепочку, выполняет `W` прогревочных и `R` измеряемых обходов, возвращает `elapsedMs` (равен `medianMs`), `minMs`, `medianMs`, `meanMs`, `p95Ms`, `maxMs`, `processedVertices`, `processedEdges`, `verticesPerSecond`, после чего удаляет временные элементы.
 
 Что важно для корректной интерпретации результатов:
 
-- `processedVertices`/`processedEdges` — число уникальных элементов, встреченных обходом, а не число обращений к ScyllaDB;
+- `processedVertices`/`processedEdges` — число элементов, пройденных обходом (для цепочки без ветвлений совпадает с числом уникальных вершин/рёбер);
 - временные `BenchmarkNode` находятся в том же графе, что и проекция, но игнорируются в `/reconcile` и `/components`; на время эксперимента они могут попадать в общий `/statistics`;
 - при глубине больше длины цепочки обход естественно остановится на последней вершине;
-- для воспроизводимого отчёта фиксируйте параметры `vertices/depth/runs/warmup` и полученные `medianMs`/`p95Ms`/`processedVertices`/`processedEdges`.
+- `setupMs`/`cleanupMs` показывают стоимость создания/удаления временного графа и не входят в задержку обхода;
+- для воспроизводимого отчёта фиксируйте параметры `vertices/depths/runs/warmup` и полученные `medianMs`/`p95Ms`/`processedVertices`/`processedEdges`.
 
 ## 8. Ограничения и что стоит доработать
 
@@ -765,4 +769,63 @@ python graph_deep_experiment.py --vertices 1000 --depths 100,300,600,900 --runs 
 - **GraphComputer**: компоненты связности считаются на локальной копии в TinkerGraph; для больших графов это не OLAP поверх JanusGraph, а копирование всего графа в heap. Размер ограничен параметром `janusgraph.components.max-vertices` (по умолчанию 10 000 вершин, сверх лимита — HTTP 413); для больших графов нужен распределённый GraphComputer-провайдер.
 - **Индексы и схема**: есть уникальный индекс `byStableId` (вершины), индекс `byEdgeStableId` (рёбра, без unique — JanusGraph поддерживает unique только для вершин) и `byBenchmarkRunId`; при старте индексы автоматически доводятся до `ENABLED`. Строгие property/label constraints и mixed-индекс пока не заданы — при необходимости их можно добавить для расширенных запросов.
 - **Профилирование**: `profile()` возвращает структурированные шаги и проверяет существование вершины; реальные результаты исследования (вывод `profile()` на стенде) фиксируются в отчёте после запуска кластера.
-- **Эксперимент**: endpoint поддерживает `warmup`, несколько `runs` и возвращает `min/median/mean/p95/max`; измеренные значения на стенде вносятся в таблицу результатов после запуска кластера.
+- **Эксперимент**: `/benchmark/suite` создаёт один временный граф на все глубины и возвращает `setupMs`/`cleanupMs` отдельно от `min/median/mean/p95/max`; измеренные значения на стенде внесены в раздел 9.
+
+## 9. Проведённый эксперимент по эффективности
+
+**Дата:** 17.12.2026.
+
+**Стенд:**
+- приложение в Docker Compose, HTTP `http://localhost:8081`;
+- ScyllaDB 5.4.4, 3 узла, RF=3, `datacenter1`;
+- JanusGraph 1.2.0, keyspace `library_graph`, `QUORUM` на чтение/запись;
+- включён `cache.db-cache=true` (TTL 60 с).
+
+**Как проводился эксперимент:**
+
+```powershell
+python graph_deep_experiment.py `
+  --vertices 5000 `
+  --depths 100,500,1000,2000,3000,4000,5000 `
+  --runs 50 `
+  --warmup 5 `
+  --output graph-deep-experiment-results.csv `
+  --json-output graph-deep-experiment-results.json
+```
+
+1. Скрипт проверил доступность графа через `/api/graph/health`.
+2. Для `vertices=5000` выполнен один вызов `POST /api/graph/benchmark/suite?vertices=5000&depths=100,500,1000,2000,3000,4000,5000&runs=50&warmup=5`: сервер один раз создал разреженный граф-цепочку из 5000 вершин `BenchmarkNode` и 4999 рёбер `BENCHMARK_LINK` (степень вершин ≈2) с уникальным `runId`. Создание графа заняло `setupMs ≈ 5 976 мс`, удаление — `cleanupMs ≈ 24 694 мс`; эти величины измеряются отдельно и не входят в задержку обхода.
+3. Для каждой глубины выполнялись 5 прогревочных и 50 измеряемых обходов Gremlin:
+   `repeat(outE('BENCHMARK_LINK').sideEffect(...).inV().sideEffect(...)).emit().times(depth)`.
+   Счётчики обработанных вершин/рёбер в `sideEffect` выполнены лёгкими инкрементами, чтобы уменьшить GC-шум; после каждого замера транзакция закрывалась, чтобы не смешивать кэш транзакций. На глубине 5000 обход достигает конца цепочки (4999 рёбер), поэтому обрабатывается 5000 вершин и 4999 рёбер.
+4. В каждом измеряемом прогоне фиксировались задержка обхода (`min/median/mean/p95/max`) и число обработанных вершин/рёбер; для всей серии HTTP wall time составил ≈41 253 мс.
+5. Скрипт проверил ожидаемые значения для цепочки:
+   - вершины `min(depth + 1, vertices)`;
+   - рёбра `min(depth, vertices - 1)`.
+6. После эксперимента проверены `/api/graph/statistics` (`benchmarkVertices=0`, `benchmarkEdges=0`) и `/api/graph/reconcile` (`consistent=true`).
+
+**Результаты (N=5000, 50 измеряемых прогонов, 5 warmup):**
+
+| Глубина | Обработано вершин | Обработано рёбер | Min, мс | Медиана, мс | Среднее, мс | P95, мс | Max, мс | Вершин/с (по медиане) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 101 | 100 | 1.104 | 2.047 | 2.864 | 6.022 | 15.271 | 49 341 |
+| 500 | 501 | 500 | 2.899 | 3.629 | 4.329 | 7.153 | 13.030 | 138 065 |
+| 1000 | 1001 | 1000 | 5.967 | 7.928 | 8.406 | 13.109 | 15.401 | 126 265 |
+| 2000 | 2001 | 2000 | 10.947 | 13.577 | 13.430 | 16.332 | 17.200 | 147 383 |
+| 3000 | 3001 | 3000 | 17.380 | 19.034 | 19.928 | 24.565 | 28.229 | 157 667 |
+| 4000 | 4001 | 4000 | 22.568 | 26.367 | 27.602 | 33.137 | 37.615 | 151 744 |
+| 5000 | 5000 | 4999 | 29.508 | 34.730 | 40.986 | 76.721 | 91.905 | 143 968 |
+
+![График результатов эксперимента: задержка глубокого обхода и обработанные вершины/рёбра](graph-deep-experiment-plot.png)
+
+График построен скриптом:
+
+```powershell
+python plot_graph_experiment.py --input graph-deep-experiment-results.csv --output graph-deep-experiment-plot.png
+```
+
+**Выводы и наблюдения:**
+- Количество обработанных вершин/рёбер строго соответствует длине цепочки: 101/100 на глубине 100, 1001/1000 на глубине 1000, 3001/3000 на глубине 3000, 4001/4000 на глубине 4000, и на глубине 5000 обход упирается в конец цепочки — 5000 вершин и 4999 рёбер.
+- При одном временном графе на всю серию и лёгких счётчиках задержка растёт монотонно с глубиной: медиана 2.0 → 3.6 → 7.9 → 13.6 → 19.0 → 26.4 → 34.7 мс, p95 6.0 → 7.2 → 13.1 → 16.3 → 24.6 → 33.1 → 76.7 мс. На глубине 5000 заметен более высокий разброс (max 91.9 мс), что ожидаемо для самой длинной серии.
+- Создание и удаление временного графа (`setupMs` + `cleanupMs` ≈ 30.7 с) доминируют в общем HTTP wall time ≈ 41.3 с и в latency обхода не включены.
+- Измеряется latency одного последовательного обхода после warmup при включённом кэше JanusGraph (hot-cache); это не конкурентный нагрузочный тест и не cold-cache замер из ScyllaDB. Время `commit()` также не входит в замер обхода.
