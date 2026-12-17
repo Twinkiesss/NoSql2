@@ -97,6 +97,7 @@ public class EventService {
         event.setViewCount(event.getViewCount() + 1);
         eventRepository.saveWithRevision(event);
         actionService.log(userId, "VIEW", eventId);
+        graphAutoSync.requestSync("event-view:" + eventId);
         return event.getViewCount();
     }
 

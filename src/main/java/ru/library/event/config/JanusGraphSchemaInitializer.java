@@ -36,6 +36,7 @@ public class JanusGraphSchemaInitializer {
             createProperty(management, "title", String.class);
             createProperty(management, "author", String.class);
             createProperty(management, "category", String.class);
+            createProperty(management, "genreName", String.class);
             createProperty(management, "createdAt", String.class);
             createProperty(management, "availableCopies", Integer.class);
             createProperty(management, "schemaVersion", Integer.class);
@@ -45,12 +46,15 @@ public class JanusGraphSchemaInitializer {
             createVertexLabel(management, "Role");
             createVertexLabel(management, "Permission");
             createVertexLabel(management, "Event");
+            createVertexLabel(management, "Genre");
             createVertexLabel(management, "BenchmarkNode");
 
             createEdgeLabel(management, "HAS_ROLE");
             createEdgeLabel(management, "INHERITS_ROLE");
             createEdgeLabel(management, "GRANTS_PERMISSION");
             createEdgeLabel(management, "CREATED_EVENT");
+            createEdgeLabel(management, "HAS_GENRE");
+            createEdgeLabel(management, "INTERESTED_IN");
             createEdgeLabel(management, "BENCHMARK_LINK");
 
             PropertyKey stableId = management.getPropertyKey("stableId");

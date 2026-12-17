@@ -511,15 +511,17 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 - Добавлены зависимости: janusgraph-core, janusgraph-cql (CQL backend), tinkergraph-gremlin (GraphComputer).
 - JanusGraph хранит граф в существующем кластере ScyllaDB, отдельный keyspace `library_graph`.
 - Добавлена конфигурация JanusGraph (CQL backend, RF=3, QUORUM) и инициализация схемы.
-- Созданы типы вершин: User, Role, Permission, Event (+ BenchmarkNode).
-- Созданы типы рёбер: HAS_ROLE, INHERITS_ROLE, GRANTS_PERMISSION, CREATED_EVENT (+ BENCHMARK_LINK).
+- Созданы типы вершин: User, Role, Permission, Event, Genre (+ BenchmarkNode).
+- Созданы типы рёбер: HAS_ROLE, INHERITS_ROLE, GRANTS_PERMISSION, CREATED_EVENT, HAS_GENRE, INTERESTED_IN (+ BENCHMARK_LINK).
 - Созданы composite-индексы `byStableId` (уникальный для вершин), `byEdgeStableId` (для поиска рёбер по `stableId`) и `byBenchmarkRunId`; при старте проверяется их статус `ENABLED` и при необходимости выполняется `REINDEX`. Дубликаты рёбер с одинаковым `stableId` отсекаются синхронизацией (JanusGraph допускает unique-индексы только для вершин).
 - `JanusGraphProvider` открывает подключение лениво и инициализирует схему при первом успешном подключении; при недоступной ScyllaDB CRUD-API лабораторных №1–3 продолжают работать, графовые эндпоинты возвращают HTTP 503, а `/api/graph/health` показывает доступность и состояние синхронизации.
 - Реализована инкрементальная синхронизация графа из PostgreSQL (пользователи) и CouchDB (события, история действий): upsert по `stableId` батчами по 200 элементов, обновление свойств и рёбер, удаление сирот.
 - CouchDB читается постранично через Mango bookmark (`CouchDbClient.findAll`) без лимита 10 000 документов.
 - После CRUD-изменений событий и пользователей `GraphAutoSync` запускает отложенную фоновую синхронизацию (debounce 1500 мс), дополнительно работает периодическая синхронизация (по умолчанию раз в 5 минут).
 - Наследование прав: ADMIN → LIBRARIAN → USER (транзитивно), вычисление прав одним Gremlin-обходом `HAS_ROLE` → `INHERITS_ROLE` → `GRANTS_PERMISSION`.
-- Реализованы обходы на глубину 1 и 2, вычисление унаследованных прав и read-only сверка `/reconcile`.
+- Реализованы обходы на глубину 1 и 2, вычисление унаследованных прав, рекомендации по жанрам и read-only сверка `/reconcile`.
+- Жанры хранятся отдельными вершинами `Genre`; книги связаны рёбрами `HAS_GENRE`, просмотренные книги — рёбрами `INTERESTED_IN`, созданные пользователем книги — рёбрами `CREATED_EVENT`. Рекомендации строятся по просмотрам и созданным книгам, а созданные книги не исключаются из кандидатов.
+- На фронтенде добавлена вкладка «Рекомендации»: она показывает книги, сгруппированные по всем их жанрам, с бейджами совпадающих жанров и числом совпадений.
 - Компоненты связности считаются через TinkerGraph + GraphComputer (connectedComponent) с лимитом `janusgraph.components.max-vertices`.
 - `profile()` возвращает структурированные шаги и длительности; benchmark глубокого обхода разреженного графа поддерживает `warmup` и серию `runs` с `min/median/mean/p95/max`.
 - Автосинхронизация графа при старте приложения (janusgraph.sync-on-startup=true).
@@ -528,6 +530,7 @@ python plot_k6.py scylla-benchmark-summary-read.csv read
 
 ## Новые REST-эндпоинты (/api/graph)
 - GET /health — доступность графа и состояние синхронизации (ADMIN)
+- GET /recommendations/{userId} — рекомендации по жанрам на основе просмотренных книг (владелец или ADMIN)
 - POST /sync — инкрементальная синхронизация (upsert по stableId + удаление сирот, ADMIN)
 - GET /reconcile — read-only сверка проекции с источниками (ADMIN)
 - GET /neighbors?vertexId=&depth=1|2 — обход соседей (ADMIN)
@@ -679,6 +682,7 @@ curl.exe -u admin:admin123 http://localhost:8081/api/graph/reconcile
 | Метод и URL | Доступ | Назначение |
 |---|---|---|
 | `GET /api/graph/health` | ADMIN | Доступность JanusGraph/ScyllaDB, последняя ошибка и состояние последней синхронизации |
+| `GET /api/graph/recommendations/{userId}` | пользователь или ADMIN | Рекомендации по жанрам на основе просмотренных книг |
 | `POST /api/graph/sync` | ADMIN | Инкрементальная синхронизация проекции из PostgreSQL/CouchDB (upsert + удаление сирот) |
 | `GET /api/graph/reconcile` | ADMIN | Read-only сверка проекции с источниками и отчёт о расхождениях |
 | `GET /api/graph/neighbors?vertexId=user:admin&depth=1\|2&direction=both\|out\|in` | ADMIN | Соседи на глубине 1 или 2 с выбором направления рёбер (параметр `vertexId` принимает `stableId`) |

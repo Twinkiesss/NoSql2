@@ -4,6 +4,7 @@ import org.apache.tinkerpop.gremlin.process.computer.traversal.step.map.Connecte
 import org.apache.tinkerpop.gremlin.process.traversal.Path;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.util.Metrics;
+import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalMetrics;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.T;
@@ -34,6 +35,7 @@ import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.both;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.in;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.out;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.outE;
+import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.union;
 
 @Service
 public class GraphQueryService {
@@ -166,6 +168,145 @@ public class GraphQueryService {
                     .path()
                     .toList();
         };
+    }
+
+    public List<RecommendationResponse> recommendations(String userId) {
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
+
+            return inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                String userStableId = "user:" + userId;
+
+                boolean userExists = g.V().has("stableId", userStableId).hasNext();
+                if (!userExists) {
+                    throw new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "User not found in graph. Synchronize graph first."
+                    );
+                }
+
+                List<Vertex> viewedEvents = g.V()
+                        .has("stableId", userStableId)
+                        .out("INTERESTED_IN")
+                        .dedup()
+                        .toList();
+
+                List<Vertex> interestedEvents = g.V()
+                        .has("stableId", userStableId)
+                        .union(
+                                out("INTERESTED_IN"),
+                                out("CREATED_EVENT")
+                        )
+                        .dedup()
+                        .toList();
+
+                if (interestedEvents.isEmpty()) {
+                    return List.<RecommendationResponse>of();
+                }
+
+                Set<String> excludedIds = new java.util.HashSet<>();
+                Set<String> interestGenreIds = new java.util.HashSet<>();
+
+                for (Vertex viewed : viewedEvents) {
+                    String viewedId = stringProperty(viewed, "stableId");
+                    if (viewedId != null) {
+                        excludedIds.add(viewedId);
+                    }
+                }
+
+                for (Vertex interest : interestedEvents) {
+                    String interestId = stringProperty(interest, "stableId");
+
+                    List<Vertex> genres = g.V(interest.id())
+                            .out("HAS_GENRE")
+                            .dedup()
+                            .toList();
+                    for (Vertex genre : genres) {
+                        String genreId = stringProperty(genre, "stableId");
+                        if (genreId != null) {
+                            interestGenreIds.add(genreId);
+                        }
+                    }
+                }
+
+                if (interestGenreIds.isEmpty()) {
+                    return List.<RecommendationResponse>of();
+                }
+
+                List<Vertex> candidates = g.V()
+                        .has("stableId", P.within(interestGenreIds))
+                        .in("HAS_GENRE")
+                        .dedup()
+                        .toList();
+
+                Map<String, RecommendationResponse> recommendations = new LinkedHashMap<>();
+
+                for (Vertex candidate : candidates) {
+                    String candidateId = stringProperty(candidate, "stableId");
+                    if (candidateId == null || excludedIds.contains(candidateId)) {
+                        continue;
+                    }
+
+                    Set<String> candidateGenreIds = new java.util.HashSet<>();
+                    List<Vertex> candidateGenres = g.V(candidate.id())
+                            .out("HAS_GENRE")
+                            .dedup()
+                            .toList();
+
+                    for (Vertex genre : candidateGenres) {
+                        String genreId = stringProperty(genre, "stableId");
+                        if (genreId != null && interestGenreIds.contains(genreId)) {
+                            candidateGenreIds.add(genreId);
+                        }
+                    }
+
+                    if (candidateGenreIds.isEmpty()) {
+                        continue;
+                    }
+
+                    List<String> matchedGenres = new ArrayList<>();
+                    for (Vertex genre : candidateGenres) {
+                        String genreId = stringProperty(genre, "stableId");
+                        if (genreId != null && candidateGenreIds.contains(genreId)) {
+                            String genreName = stringProperty(genre, "genreName");
+                            if (genreName != null && !matchedGenres.contains(genreName)) {
+                                matchedGenres.add(genreName);
+                            }
+                        }
+                    }
+
+                    List<String> allGenres = new ArrayList<>();
+                    for (Vertex genre : candidateGenres) {
+                        String genreName = stringProperty(genre, "genreName");
+                        if (genreName != null && !allGenres.contains(genreName)) {
+                            allGenres.add(genreName);
+                        }
+                    }
+
+                    RecommendationResponse recommendation = new RecommendationResponse(
+                            candidateId,
+                            stringProperty(candidate, "title"),
+                            stringProperty(candidate, "author"),
+                            stringProperty(candidate, "category"),
+                            stringProperty(candidate, "sourceId"),
+                            candidateGenreIds.size(),
+                            matchedGenres,
+                            allGenres
+                    );
+
+                    RecommendationResponse previous = recommendations.get(candidateId);
+                    if (previous == null || recommendation.score() > previous.score()) {
+                        recommendations.put(candidateId, recommendation);
+                    }
+                }
+
+                return recommendations.values().stream()
+                        .sorted((left, right) -> Integer.compare(right.score(), left.score()))
+                        .limit(10)
+                        .toList();
+            });
+        });
     }
 
     public List<String> effectivePermissions(String userId) {
@@ -786,6 +927,18 @@ public class GraphQueryService {
             String title,
             String code,
             int depth
+    ) {
+    }
+
+    public record RecommendationResponse(
+            String stableId,
+            String title,
+            String author,
+            String category,
+            String sourceId,
+            int score,
+            List<String> matchedGenres,
+            List<String> genres
     ) {
     }
 
