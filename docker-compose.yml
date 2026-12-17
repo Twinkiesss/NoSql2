@@ -85,6 +85,7 @@ services:
       --overprovisioned 1
       --api-address 0.0.0.0
       --developer-mode 1
+      --reactor-backend epoll
     ports:
       - "9042:9042"
     volumes:
@@ -107,6 +108,7 @@ services:
       --overprovisioned 1
       --api-address 0.0.0.0
       --developer-mode 1
+      --reactor-backend epoll
     volumes:
       - scylla2-data:/var/lib/scylla
     depends_on:
@@ -130,6 +132,7 @@ services:
       --overprovisioned 1
       --api-address 0.0.0.0
       --developer-mode 1
+      --reactor-backend epoll
     volumes:
       - scylla3-data:/var/lib/scylla
     depends_on:

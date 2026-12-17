@@ -411,10 +411,10 @@ public class GraphQueryService {
             int warmup
     ) {
         JanusGraph graph = graphProvider.get();
-        int safeVertices = Math.max(2, Math.min(5000, vertices));
-        int safeDepth = Math.max(1, Math.min(1000, depth));
-        int safeRuns = Math.max(1, Math.min(50, runs));
-        int safeWarmup = Math.max(0, Math.min(20, warmup));
+        int safeVertices = Math.max(2, Math.min(20000, vertices));
+        int safeDepth = Math.max(1, Math.min(10000, depth));
+        int safeRuns = Math.max(1, Math.min(100, runs));
+        int safeWarmup = Math.max(0, Math.min(50, warmup));
 
         String runId = UUID.randomUUID().toString();
         Object startVertexId;
@@ -519,14 +519,155 @@ public class GraphQueryService {
         }
     }
 
+    /**
+     * Runs several traversal depths on one temporary sparse chain so that graph setup/cleanup
+     * does not introduce extra noise between points and is measured separately.
+     */
+    public BenchmarkSuiteResponse benchmarkDeepSuite(
+            int vertices,
+            List<Integer> depths,
+            int runs,
+            int warmup
+    ) {
+        JanusGraph graph = graphProvider.get();
+        int safeVertices = Math.max(2, Math.min(20000, vertices));
+        int safeRuns = Math.max(1, Math.min(100, runs));
+        int safeWarmup = Math.max(0, Math.min(50, warmup));
+        List<Integer> safeDepths = depths == null
+                ? List.of()
+                : depths.stream()
+                        .filter(depth -> depth != null)
+                        .map(depth -> Math.max(1, Math.min(10000, depth)))
+                        .distinct()
+                        .sorted()
+                        .toList();
+
+        if (safeDepths.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Depths must not be empty"
+            );
+        }
+
+        String runId = UUID.randomUUID().toString();
+        boolean committed = false;
+        double setupMs = 0.0;
+        double cleanupMs = 0.0;
+
+        try {
+            long setupStarted = System.nanoTime();
+            List<Vertex> nodes = new ArrayList<>();
+
+            for (int i = 0; i < safeVertices; i++) {
+                nodes.add(graph.addVertex(
+                        T.label,
+                        "BenchmarkNode",
+                        "stableId",
+                        "benchmark:" + runId + ":" + i,
+                        "benchmarkRunId",
+                        runId
+                ));
+            }
+
+            for (int i = 0; i < safeVertices - 1; i++) {
+                Edge edge = nodes.get(i).addEdge("BENCHMARK_LINK", nodes.get(i + 1));
+                edge.property("stableId", "benchmark-edge:" + runId + ":" + i);
+            }
+
+            Object startVertexId = nodes.get(0).id();
+            graph.tx().commit();
+            committed = true;
+            setupMs = (System.nanoTime() - setupStarted) / 1_000_000.0;
+
+            List<BenchmarkPoint> points = new ArrayList<>();
+
+            for (int depth : safeDepths) {
+                for (int i = 0; i < safeWarmup; i++) {
+                    runDeepTraversal(graph, startVertexId, depth);
+                }
+
+                double[] runTimesMs = new double[safeRuns];
+                int processedVertexCount = 0;
+                int processedEdgeCount = 0;
+
+                for (int i = 0; i < safeRuns; i++) {
+                    TraversalRun run = runDeepTraversal(graph, startVertexId, depth);
+                    runTimesMs[i] = run.elapsedNanos() / 1_000_000.0;
+                    processedVertexCount = run.processedVertices();
+                    processedEdgeCount = run.processedEdges();
+                }
+
+                double[] sorted = Arrays.copyOf(runTimesMs, runTimesMs.length);
+                Arrays.sort(sorted);
+
+                double minMs = sorted[0];
+                double maxMs = sorted[sorted.length - 1];
+                double medianMs = percentile(sorted, 0.5);
+                double p95Ms = percentile(sorted, 0.95);
+                double meanMs = Arrays.stream(sorted).average().orElse(0.0);
+
+                points.add(new BenchmarkPoint(
+                        depth,
+                        processedVertexCount,
+                        processedEdgeCount,
+                        minMs,
+                        medianMs,
+                        meanMs,
+                        p95Ms,
+                        maxMs,
+                        medianMs == 0
+                                ? 0
+                                : processedVertexCount * 1000.0 / medianMs
+                ));
+            }
+
+            long cleanupStarted = System.nanoTime();
+            graph.traversal()
+                    .V()
+                    .has("benchmarkRunId", runId)
+                    .drop()
+                    .iterate();
+            graph.tx().commit();
+            committed = false;
+            cleanupMs = (System.nanoTime() - cleanupStarted) / 1_000_000.0;
+
+            return new BenchmarkSuiteResponse(
+                    safeVertices,
+                    safeVertices - 1,
+                    safeWarmup,
+                    safeRuns,
+                    setupMs,
+                    cleanupMs,
+                    points
+            );
+        } catch (Exception exception) {
+            rollbackQuietly(graph);
+            throw new IllegalStateException(
+                    "Deep traversal benchmark suite failed",
+                    exception
+            );
+        } finally {
+            if (committed) {
+                try {
+                    graph.traversal()
+                            .V()
+                            .has("benchmarkRunId", runId)
+                            .drop()
+                            .iterate();
+                    graph.tx().commit();
+                } catch (Exception cleanupException) {
+                    rollbackQuietly(graph);
+                }
+            }
+        }
+    }
+
     private TraversalRun runDeepTraversal(
             JanusGraph graph,
             Object startVertexId,
             int depth
     ) {
-        Set<Object> processedVertices = ConcurrentHashMap.newKeySet();
-        Set<Object> processedEdges = ConcurrentHashMap.newKeySet();
-        processedVertices.add(startVertexId);
+        long[] processed = {1L, 0L}; // [vertices, edges]
 
         long started = System.nanoTime();
 
@@ -534,13 +675,13 @@ public class GraphQueryService {
                 .V(startVertexId)
                 .repeat(
                         outE("BENCHMARK_LINK")
-                                .sideEffect(traverser ->
-                                        processedEdges.add(traverser.get().id())
-                                )
+                                .sideEffect(traverser -> {
+                                    processed[1]++;
+                                })
                                 .inV()
-                                .sideEffect(traverser ->
-                                        processedVertices.add(traverser.get().id())
-                                )
+                                .sideEffect(traverser -> {
+                                    processed[0]++;
+                                })
                 )
                 .emit()
                 .times(depth)
@@ -551,8 +692,8 @@ public class GraphQueryService {
 
         return new TraversalRun(
                 elapsedNanos,
-                processedVertices.size(),
-                processedEdges.size()
+                (int) processed[0],
+                (int) processed[1]
         );
     }
 
@@ -670,6 +811,30 @@ public class GraphQueryService {
             double p95Ms,
             double maxMs,
             double verticesPerSecond
+    ) {
+    }
+
+    public record BenchmarkPoint(
+            int depth,
+            int processedVertices,
+            int processedEdges,
+            double minMs,
+            double medianMs,
+            double meanMs,
+            double p95Ms,
+            double maxMs,
+            double verticesPerSecond
+    ) {
+    }
+
+    public record BenchmarkSuiteResponse(
+            int createdVertices,
+            int createdEdges,
+            int warmupRuns,
+            int measuredRuns,
+            double setupMs,
+            double cleanupMs,
+            List<BenchmarkPoint> results
     ) {
     }
 
