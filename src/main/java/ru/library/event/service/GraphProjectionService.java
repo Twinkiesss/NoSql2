@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -162,12 +163,20 @@ public class GraphProjectionService {
                         return;
                     }
 
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    edge.properties().forEachRemaining(property -> {
+                        if (!"stableId".equals(property.key())) {
+                            properties.put(property.key(), property.value());
+                        }
+                    });
+
                     actualEdges.put(
                             stableId,
                             new ExpectedEdge(
                                     edge.label(),
                                     stringProperty(edge.outVertex(), "stableId"),
-                                    stringProperty(edge.inVertex(), "stableId")
+                                    stringProperty(edge.inVertex(), "stableId"),
+                                    properties
                             )
                     );
                 });
@@ -417,7 +426,13 @@ public class GraphProjectionService {
                             .orElse(null);
 
                     if (existing == null) {
-                        createEdge(from, to, expectedEdge.label(), stableId);
+                        createEdge(
+                                from,
+                                to,
+                                expectedEdge.label(),
+                                stableId,
+                                expectedEdge.properties()
+                        );
                         createdEdges++;
                     } else {
                         boolean valid = expectedEdge.label().equals(existing.label())
@@ -427,8 +442,16 @@ public class GraphProjectionService {
                         if (!valid) {
                             existing.remove();
                             deletedEdges++;
-                            createEdge(from, to, expectedEdge.label(), stableId);
+                            createEdge(
+                                    from,
+                                    to,
+                                    expectedEdge.label(),
+                                    stableId,
+                                    expectedEdge.properties()
+                            );
                             createdEdges++;
+                        } else {
+                            syncEdgeProperties(existing, expectedEdge.properties());
                         }
                     }
                 }
@@ -545,10 +568,44 @@ public class GraphProjectionService {
             Vertex from,
             Vertex to,
             String label,
-            String stableId
+            String stableId,
+            Map<String, Object> properties
     ) {
         Edge edge = from.addEdge(label, to);
         edge.property("stableId", stableId);
+        if (properties != null) {
+            properties.forEach(edge::property);
+        }
+    }
+
+    private void syncEdgeProperties(
+            Edge edge,
+            Map<String, Object> expectedProperties
+    ) {
+        Map<String, Object> expected = expectedProperties == null
+                ? Map.of()
+                : expectedProperties;
+        Set<String> actualKeys = new HashSet<>();
+        edge.properties().forEachRemaining(property -> {
+            if (!"stableId".equals(property.key())) {
+                actualKeys.add(property.key());
+            }
+        });
+
+        for (Map.Entry<String, Object> entry : expected.entrySet()) {
+            String key = entry.getKey();
+            Object expectedValue = entry.getValue();
+            Object actualValue = propertyValue(edge, key);
+            if (!Objects.equals(expectedValue, actualValue)) {
+                edge.property(key, expectedValue);
+            }
+        }
+
+        for (String actualKey : actualKeys) {
+            if (!expected.containsKey(actualKey)) {
+                edge.property(actualKey).remove();
+            }
+        }
     }
 
     private Map<String, Object> readGraphCounts(JanusGraph graph) {
@@ -647,21 +704,36 @@ public class GraphProjectionService {
 
             addVertex(vertices, "Event", "event:" + event.getId(), properties);
 
-            for (String genre : genresOf(event)) {
-                String genreId = genreStableId(genre);
+            Set<String> eventGenreIds = new HashSet<>();
 
-                Map<String, Object> genreProperties = new LinkedHashMap<>();
-                genreProperties.put("genreName", genre);
-                addVertex(vertices, "Genre", genreId, genreProperties);
+            if (event.getGenres() != null) {
+                for (String rawGenre : event.getGenres()) {
+                    if (rawGenre == null || rawGenre.isBlank()) {
+                        continue;
+                    }
 
-                edges.put(
-                        "has-genre:" + event.getId() + ":" + genreId,
-                        new ExpectedEdge(
-                                "HAS_GENRE",
-                                "event:" + event.getId(),
-                                genreId
-                        )
-                );
+                    String genre = rawGenre.trim();
+                    String genreId = genreStableId(genre);
+
+                    if (genreId == null || !eventGenreIds.add(genreId)) {
+                        continue;
+                    }
+
+                    if (!vertices.containsKey(genreId)) {
+                        Map<String, Object> genreProperties = new LinkedHashMap<>();
+                        genreProperties.put("genreName", genre);
+                        addVertex(vertices, "Genre", genreId, genreProperties);
+                    }
+
+                    edges.put(
+                            "has-genre:" + event.getId() + ":" + genreId,
+                            new ExpectedEdge(
+                                    "HAS_GENRE",
+                                    "event:" + event.getId(),
+                                    genreId
+                            )
+                    );
+                }
             }
         }
 
@@ -700,7 +772,8 @@ public class GraphProjectionService {
         );
 
         Set<String> createdEdgeIds = new LinkedHashSet<>();
-        Set<String> interestedEdgeIds = new LinkedHashSet<>();
+        Map<String, Integer> viewCounts = new LinkedHashMap<>();
+        Map<String, String> lastViewedAt = new LinkedHashMap<>();
 
         for (JsonNode action : source.actions()) {
             String actionType = action.path("action").asText();
@@ -713,9 +786,11 @@ public class GraphProjectionService {
 
             if ("CREATE".equalsIgnoreCase(actionType)) {
                 String edgeId = "created-event:" + userId + ":" + eventId;
+
                 if (!createdEdgeIds.add(edgeId)) {
                     continue;
                 }
+
                 edges.put(
                         edgeId,
                         new ExpectedEdge(
@@ -724,52 +799,57 @@ public class GraphProjectionService {
                                 "event:" + eventId
                         )
                 );
+            } else if ("VIEW".equalsIgnoreCase(actionType)) {
+                String edgeId = "interested-in:" + userId + ":" + eventId;
+                viewCounts.merge(edgeId, 1, Integer::sum);
+
+                String changedAt = action.path("changedAt").asText("");
+                if (!changedAt.isBlank()) {
+                    lastViewedAt.merge(edgeId, changedAt, (left, right) ->
+                            left.compareTo(right) >= 0 ? left : right
+                    );
+                }
+            }
+        }
+
+        for (Map.Entry<String, Integer> entry : viewCounts.entrySet()) {
+            String edgeId = entry.getKey();
+            String[] parts = edgeId.split(":", 3);
+            if (parts.length < 3) {
                 continue;
             }
 
-            if ("VIEW".equalsIgnoreCase(actionType)) {
-                String edgeId = "interested-in:" + userId + ":" + eventId;
-                if (!interestedEdgeIds.add(edgeId)) {
-                    continue;
-                }
-                edges.put(
-                        edgeId,
-                        new ExpectedEdge(
-                                "INTERESTED_IN",
-                                "user:" + userId,
-                                "event:" + eventId
-                        )
-                );
+            Map<String, Object> edgeProperties = new LinkedHashMap<>();
+            edgeProperties.put("viewCount", entry.getValue());
+            if (lastViewedAt.containsKey(edgeId)) {
+                edgeProperties.put("lastViewedAt", lastViewedAt.get(edgeId));
             }
+
+            edges.put(
+                    edgeId,
+                    new ExpectedEdge(
+                            "INTERESTED_IN",
+                            "user:" + parts[1],
+                            "event:" + parts[2],
+                            edgeProperties
+                    )
+            );
         }
 
         return new ExpectedGraph(vertices, edges, createdEdgeIds.size());
     }
 
-    private static List<String> genresOf(Event event) {
-        if (event.getGenres() != null && !event.getGenres().isEmpty()) {
-            return event.getGenres().stream()
-                    .filter(genre -> genre != null && !genre.isBlank())
-                    .map(String::trim)
-                    .distinct()
-                    .toList();
-        }
-
-        if (event.getCategory() != null && !event.getCategory().isBlank()) {
-            return List.of(event.getCategory().trim());
-        }
-
-        return List.of();
-    }
-
     private static String genreStableId(String genre) {
-        String normalized = genre.trim().toLowerCase(java.util.Locale.ROOT);
+        String normalized = genre.trim().toLowerCase(Locale.ROOT);
         normalized = normalized.replaceAll("[^\\p{L}\\p{N}]+", "-");
         while (normalized.startsWith("-")) {
             normalized = normalized.substring(1);
         }
         while (normalized.endsWith("-")) {
             normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isBlank()) {
+            return null;
         }
         return "genre:" + normalized;
     }
@@ -886,8 +966,16 @@ public class GraphProjectionService {
     private record ExpectedEdge(
             String label,
             String fromStableId,
-            String toStableId
+            String toStableId,
+            Map<String, Object> properties
     ) {
+        private ExpectedEdge(
+                String label,
+                String fromStableId,
+                String toStableId
+        ) {
+            this(label, fromStableId, toStableId, Map.of());
+        }
     }
 
     private record ActualVertex(

@@ -4,7 +4,6 @@ import org.apache.tinkerpop.gremlin.process.computer.traversal.step.map.Connecte
 import org.apache.tinkerpop.gremlin.process.traversal.Path;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.util.Metrics;
-import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalMetrics;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.T;
@@ -20,8 +19,11 @@ import ru.library.event.config.JanusGraphProvider;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,7 +37,6 @@ import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.both;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.in;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.out;
 import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.outE;
-import static org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__.union;
 
 @Service
 public class GraphQueryService {
@@ -170,145 +171,6 @@ public class GraphQueryService {
         };
     }
 
-    public List<RecommendationResponse> recommendations(String userId) {
-        return graphAccessGuard.read(() -> {
-            JanusGraph graph = graphProvider.get();
-
-            return inTransaction(graph, () -> {
-                GraphTraversalSource g = graph.traversal();
-                String userStableId = "user:" + userId;
-
-                boolean userExists = g.V().has("stableId", userStableId).hasNext();
-                if (!userExists) {
-                    throw new ResponseStatusException(
-                            HttpStatus.NOT_FOUND,
-                            "User not found in graph. Synchronize graph first."
-                    );
-                }
-
-                List<Vertex> viewedEvents = g.V()
-                        .has("stableId", userStableId)
-                        .out("INTERESTED_IN")
-                        .dedup()
-                        .toList();
-
-                List<Vertex> interestedEvents = g.V()
-                        .has("stableId", userStableId)
-                        .union(
-                                out("INTERESTED_IN"),
-                                out("CREATED_EVENT")
-                        )
-                        .dedup()
-                        .toList();
-
-                if (interestedEvents.isEmpty()) {
-                    return List.<RecommendationResponse>of();
-                }
-
-                Set<String> excludedIds = new java.util.HashSet<>();
-                Set<String> interestGenreIds = new java.util.HashSet<>();
-
-                for (Vertex viewed : viewedEvents) {
-                    String viewedId = stringProperty(viewed, "stableId");
-                    if (viewedId != null) {
-                        excludedIds.add(viewedId);
-                    }
-                }
-
-                for (Vertex interest : interestedEvents) {
-                    String interestId = stringProperty(interest, "stableId");
-
-                    List<Vertex> genres = g.V(interest.id())
-                            .out("HAS_GENRE")
-                            .dedup()
-                            .toList();
-                    for (Vertex genre : genres) {
-                        String genreId = stringProperty(genre, "stableId");
-                        if (genreId != null) {
-                            interestGenreIds.add(genreId);
-                        }
-                    }
-                }
-
-                if (interestGenreIds.isEmpty()) {
-                    return List.<RecommendationResponse>of();
-                }
-
-                List<Vertex> candidates = g.V()
-                        .has("stableId", P.within(interestGenreIds))
-                        .in("HAS_GENRE")
-                        .dedup()
-                        .toList();
-
-                Map<String, RecommendationResponse> recommendations = new LinkedHashMap<>();
-
-                for (Vertex candidate : candidates) {
-                    String candidateId = stringProperty(candidate, "stableId");
-                    if (candidateId == null || excludedIds.contains(candidateId)) {
-                        continue;
-                    }
-
-                    Set<String> candidateGenreIds = new java.util.HashSet<>();
-                    List<Vertex> candidateGenres = g.V(candidate.id())
-                            .out("HAS_GENRE")
-                            .dedup()
-                            .toList();
-
-                    for (Vertex genre : candidateGenres) {
-                        String genreId = stringProperty(genre, "stableId");
-                        if (genreId != null && interestGenreIds.contains(genreId)) {
-                            candidateGenreIds.add(genreId);
-                        }
-                    }
-
-                    if (candidateGenreIds.isEmpty()) {
-                        continue;
-                    }
-
-                    List<String> matchedGenres = new ArrayList<>();
-                    for (Vertex genre : candidateGenres) {
-                        String genreId = stringProperty(genre, "stableId");
-                        if (genreId != null && candidateGenreIds.contains(genreId)) {
-                            String genreName = stringProperty(genre, "genreName");
-                            if (genreName != null && !matchedGenres.contains(genreName)) {
-                                matchedGenres.add(genreName);
-                            }
-                        }
-                    }
-
-                    List<String> allGenres = new ArrayList<>();
-                    for (Vertex genre : candidateGenres) {
-                        String genreName = stringProperty(genre, "genreName");
-                        if (genreName != null && !allGenres.contains(genreName)) {
-                            allGenres.add(genreName);
-                        }
-                    }
-
-                    RecommendationResponse recommendation = new RecommendationResponse(
-                            candidateId,
-                            stringProperty(candidate, "title"),
-                            stringProperty(candidate, "author"),
-                            stringProperty(candidate, "category"),
-                            stringProperty(candidate, "sourceId"),
-                            candidateGenreIds.size(),
-                            matchedGenres,
-                            allGenres
-                    );
-
-                    RecommendationResponse previous = recommendations.get(candidateId);
-                    if (previous == null || recommendation.score() > previous.score()) {
-                        recommendations.put(candidateId, recommendation);
-                    }
-                }
-
-                return recommendations.values().stream()
-                        .sorted((left, right) -> Integer.compare(right.score(), left.score()))
-                        .limit(10)
-                        .toList();
-            });
-        });
-    }
-
     public List<String> effectivePermissions(String userId) {
         return graphAccessGuard.read(() -> {
             JanusGraph graph = graphProvider.get();
@@ -348,6 +210,313 @@ public class GraphQueryService {
                         .sorted()
                         .toList();
             });
+        });
+    }
+
+    public List<ComponentResponse> genreComponents() {
+        return graphAccessGuard.read(this::genreComponentsInternal);
+    }
+
+    public List<ComponentResponse> genreConnectedComponents() {
+        return genreComponents();
+    }
+
+    public List<ComponentResponse> connectedComponentsByGenre() {
+        return genreComponents();
+    }
+
+    private List<ComponentResponse> genreComponentsInternal() {
+        JanusGraph graph = graphProvider.get();
+        TinkerGraph computationGraph = TinkerGraph.open();
+        Set<String> noGenreEventIds = new HashSet<>();
+
+        try {
+            inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                Map<String, Vertex> copiedVertices = new HashMap<>();
+                Set<String> eventStableIds = new HashSet<>();
+                Set<String> eventsWithGenre = new HashSet<>();
+
+                List<Vertex> sourceVertices = g.V().toList();
+                long genreVertexCount = sourceVertices.stream()
+                        .filter(vertex -> "Event".equals(vertex.label())
+                                || "Genre".equals(vertex.label()))
+                        .count();
+
+                if (genreVertexCount > maxComponentVertices) {
+                    throw new ResponseStatusException(
+                            HttpStatus.PAYLOAD_TOO_LARGE,
+                            "Genre subgraph has " + genreVertexCount
+                                    + " vertices; in-memory GraphComputer limit is "
+                                    + maxComponentVertices
+                    );
+                }
+
+                for (Vertex source : sourceVertices) {
+                    if (!"Event".equals(source.label())
+                            && !"Genre".equals(source.label())) {
+                        continue;
+                    }
+
+                    Vertex target = computationGraph.addVertex(
+                            T.label,
+                            source.label()
+                    );
+
+                    source.properties().forEachRemaining(property ->
+                            target.property(property.key(), property.value())
+                    );
+
+                    String stableId = stringProperty(source, "stableId");
+
+                    if (stableId != null) {
+                        copiedVertices.put(stableId, target);
+                        if ("Event".equals(source.label())) {
+                            eventStableIds.add(stableId);
+                        }
+                    }
+                }
+
+                for (Edge source : g.E().hasLabel("HAS_GENRE").toList()) {
+                    String fromId = stringProperty(
+                            source.outVertex(),
+                            "stableId"
+                    );
+
+                    String toId = stringProperty(
+                            source.inVertex(),
+                            "stableId"
+                    );
+
+                    Vertex from = copiedVertices.get(fromId);
+                    Vertex to = copiedVertices.get(toId);
+
+                    if (from == null || to == null) {
+                        continue;
+                    }
+
+                    if (fromId != null) {
+                        eventsWithGenre.add(fromId);
+                    }
+
+                    Edge target = from.addEdge(source.label(), to);
+
+                    source.properties().forEachRemaining(property ->
+                            target.property(property.key(), property.value())
+                    );
+                }
+
+                for (String eventId : eventStableIds) {
+                    if (!eventsWithGenre.contains(eventId)) {
+                        noGenreEventIds.add(eventId);
+                    }
+                }
+
+                return null;
+            });
+
+            List<ComponentResponse> computed = connectedComponentsOf(computationGraph);
+
+            if (noGenreEventIds.isEmpty()) {
+                return computed;
+            }
+
+            List<ComponentResponse> result = new ArrayList<>();
+            for (ComponentResponse component : computed) {
+                boolean onlyNoGenreEvents = !component.vertices().isEmpty()
+                        && component.vertices().stream()
+                        .allMatch(noGenreEventIds::contains);
+                if (!onlyNoGenreEvents) {
+                    result.add(component);
+                }
+            }
+
+            List<String> sortedNoGenreEvents = noGenreEventIds.stream()
+                    .sorted()
+                    .toList();
+            result.add(new ComponentResponse(
+                    "no-genre",
+                    sortedNoGenreEvents,
+                    sortedNoGenreEvents.size()
+            ));
+            return result;
+        } finally {
+            computationGraph.close();
+        }
+    }
+
+    public List<RecommendationResponse> recommendations(String userId) {
+        return graphAccessGuard.read(() -> {
+            JanusGraph graph = graphProvider.get();
+
+            UserInterests interests = inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                String userStableId = "user:" + userId;
+
+                boolean userExists = g.V().has("stableId", userStableId).hasNext();
+                if (!userExists) {
+                    throw new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "User not found in graph. Synchronize graph first."
+                    );
+                }
+
+                Set<String> viewedEventIds = new LinkedHashSet<>();
+                Set<String> topViewedGenreNames = new LinkedHashSet<>();
+                String topViewedEventId = null;
+                int topViewCount = -1;
+                String topLastViewedAt = "";
+
+                List<Edge> interestEdges = g.V()
+                        .has("stableId", userStableId)
+                        .outE("INTERESTED_IN")
+                        .toList();
+
+                for (Edge interestEdge : interestEdges) {
+                    Vertex viewed = interestEdge.inVertex();
+                    if (!"Event".equals(viewed.label())) {
+                        continue;
+                    }
+
+                    String stableId = stringProperty(viewed, "stableId");
+                    if (stableId == null) {
+                        continue;
+                    }
+
+                    viewedEventIds.add(stableId);
+
+                    int viewCount = intProperty(interestEdge, "viewCount", 1);
+                    String lastViewedAt = stringProperty(interestEdge, "lastViewedAt");
+                    if (lastViewedAt == null) {
+                        lastViewedAt = "";
+                    }
+
+                    boolean moreViewed = viewCount > topViewCount;
+                    boolean sameViewsMoreRecent = viewCount == topViewCount
+                            && lastViewedAt.compareTo(topLastViewedAt) > 0;
+                    boolean sameViewsSameTimeEarlierId = viewCount == topViewCount
+                            && lastViewedAt.equals(topLastViewedAt)
+                            && (topViewedEventId == null
+                            || stableId.compareTo(topViewedEventId) < 0);
+
+                    if (moreViewed || sameViewsMoreRecent || sameViewsSameTimeEarlierId) {
+                        topViewedEventId = stableId;
+                        topViewCount = viewCount;
+                        topLastViewedAt = lastViewedAt;
+                    }
+                }
+
+                if (topViewedEventId == null) {
+                    return new UserInterests(
+                            viewedEventIds,
+                            null,
+                            topViewedGenreNames
+                    );
+                }
+
+                Vertex topViewedVertex = g.V()
+                        .has("stableId", topViewedEventId)
+                        .tryNext()
+                        .orElse(null);
+
+                if (topViewedVertex != null) {
+                    g.V(topViewedVertex.id())
+                            .out("HAS_GENRE")
+                            .<String>values("genreName")
+                            .forEachRemaining(topViewedGenreNames::add);
+                }
+
+                return new UserInterests(
+                        viewedEventIds,
+                        topViewedEventId,
+                        topViewedGenreNames
+                );
+            });
+
+            if (interests.viewedEventIds().isEmpty()
+                    || interests.topViewedEventId() == null) {
+                return List.<RecommendationResponse>of();
+            }
+
+            List<ComponentResponse> components = genreComponentsInternal();
+            Map<String, String> componentByVertex = new HashMap<>();
+
+            for (ComponentResponse component : components) {
+                for (String vertex : component.vertices()) {
+                    componentByVertex.put(vertex, component.componentId());
+                }
+            }
+
+            Set<String> viewedComponents = new HashSet<>();
+            String topComponentId = componentByVertex.get(interests.topViewedEventId());
+            if (topComponentId != null) {
+                viewedComponents.add(topComponentId);
+            }
+
+            if (viewedComponents.isEmpty()) {
+                return List.<RecommendationResponse>of();
+            }
+
+            List<RecommendationResponse> recommendations = inTransaction(graph, () -> {
+                GraphTraversalSource g = graph.traversal();
+                List<RecommendationResponse> result = new ArrayList<>();
+
+                for (Vertex candidate : g.V().hasLabel("Event").toList()) {
+                    String candidateId = stringProperty(candidate, "stableId");
+                    if (candidateId == null
+                            || interests.viewedEventIds().contains(candidateId)) {
+                        continue;
+                    }
+
+                    String componentId = componentByVertex.get(candidateId);
+                    if (componentId == null
+                            || !viewedComponents.contains(componentId)) {
+                        continue;
+                    }
+
+                    List<String> allGenres = g.V(candidate.id())
+                            .out("HAS_GENRE")
+                            .<String>values("genreName")
+                            .dedup()
+                            .toList()
+                            .stream()
+                            .filter(genre -> genre != null && !genre.isBlank())
+                            .distinct()
+                            .sorted()
+                            .toList();
+
+                    List<String> matchedGenres = allGenres.stream()
+                            .filter(interests.topViewedGenreNames()::contains)
+                            .toList();
+
+                    int score = Math.max(1, matchedGenres.size());
+
+                    result.add(new RecommendationResponse(
+                            candidateId,
+                            stringProperty(candidate, "title"),
+                            stringProperty(candidate, "author"),
+                            stringProperty(candidate, "category"),
+                            stringProperty(candidate, "sourceId"),
+                            score,
+                            matchedGenres,
+                            allGenres
+                    ));
+                }
+
+                return result;
+            });
+
+            return recommendations.stream()
+                    .sorted(Comparator
+                            .comparingInt(RecommendationResponse::score)
+                            .reversed()
+                            .thenComparing(recommendation ->
+                                    recommendation.stableId() == null
+                                            ? ""
+                                            : recommendation.stableId()
+                            ))
+                    .limit(10)
+                    .toList();
         });
     }
 
@@ -434,48 +603,52 @@ public class GraphQueryService {
                 return null;
             });
 
-            GraphTraversalSource computer =
-                    computationGraph.traversal().withComputer();
-
-            List<Map<String, Object>> rows = computer.V()
-                    .connectedComponent()
-                    .with(
-                            ConnectedComponent.propertyName,
-                            "component"
-                    )
-                    .project("stableId", "component")
-                    .by("stableId")
-                    .by("component")
-                    .toList();
-
-            Map<String, List<String>> groups = new TreeMap<>();
-
-            for (Map<String, Object> row : rows) {
-                String componentId = String.valueOf(
-                        row.get("component")
-                );
-
-                String stableId = String.valueOf(
-                        row.get("stableId")
-                );
-
-                groups.computeIfAbsent(
-                        componentId,
-                        key -> new ArrayList<>()
-                ).add(stableId);
-            }
-
-            return groups.entrySet().stream()
-                    .map(entry -> new ComponentResponse(
-                            entry.getKey(),
-                            entry.getValue().stream().sorted().toList(),
-                            entry.getValue().size()
-                    ))
-                    .toList();
+            return connectedComponentsOf(computationGraph);
 
         } finally {
             computationGraph.close();
         }
+    }
+
+    private List<ComponentResponse> connectedComponentsOf(TinkerGraph computationGraph) {
+        GraphTraversalSource computer =
+                computationGraph.traversal().withComputer();
+
+        List<Map<String, Object>> rows = computer.V()
+                .connectedComponent()
+                .with(
+                        ConnectedComponent.propertyName,
+                        "component"
+                )
+                .project("stableId", "component")
+                .by("stableId")
+                .by("component")
+                .toList();
+
+        Map<String, List<String>> groups = new TreeMap<>();
+
+        for (Map<String, Object> row : rows) {
+            String componentId = String.valueOf(
+                    row.get("component")
+            );
+
+            String stableId = String.valueOf(
+                    row.get("stableId")
+            );
+
+            groups.computeIfAbsent(
+                    componentId,
+                    key -> new ArrayList<>()
+            ).add(stableId);
+        }
+
+        return groups.entrySet().stream()
+                .map(entry -> new ComponentResponse(
+                        entry.getKey(),
+                        entry.getValue().stream().sorted().toList(),
+                        entry.getValue().size()
+                ))
+                .toList();
     }
 
     public Map<String, Object> profile(String stableId) {
@@ -920,6 +1093,42 @@ public class GraphQueryService {
         return value == null ? null : String.valueOf(value);
     }
 
+    private String stringProperty(
+            Edge edge,
+            String propertyName
+    ) {
+        var iterator = edge.properties(propertyName);
+
+        if (!iterator.hasNext()) {
+            return null;
+        }
+
+        Object value = iterator.next().value();
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private int intProperty(
+            Edge edge,
+            String propertyName,
+            int fallback
+    ) {
+        var iterator = edge.properties(propertyName);
+
+        if (!iterator.hasNext()) {
+            return fallback;
+        }
+
+        Object value = iterator.next().value();
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
     public record NeighborResponse(
             String stableId,
             String label,
@@ -946,6 +1155,13 @@ public class GraphQueryService {
             String componentId,
             List<String> vertices,
             int size
+    ) {
+    }
+
+    private record UserInterests(
+            Set<String> viewedEventIds,
+            String topViewedEventId,
+            Set<String> topViewedGenreNames
     ) {
     }
 

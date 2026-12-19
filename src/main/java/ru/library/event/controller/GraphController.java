@@ -148,6 +148,17 @@ public class GraphController {
         );
     }
 
+    // Connected components of the Event-Genre subgraph through TinkerPop GraphComputer
+
+    @GetMapping({"/genre-components", "/components/genres", "/components/genre"})
+    public ResponseEntity<List<GraphQueryService.ComponentResponse>>
+    genreComponents() {
+
+        return ResponseEntity.ok(
+                queryService.genreComponents()
+        );
+    }
+
     // JanusGraph traversal profile
 
     @GetMapping("/profile")
