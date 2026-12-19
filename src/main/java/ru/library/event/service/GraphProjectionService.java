@@ -646,23 +646,6 @@ public class GraphProjectionService {
             }
 
             addVertex(vertices, "Event", "event:" + event.getId(), properties);
-
-            for (String genre : genresOf(event)) {
-                String genreId = genreStableId(genre);
-
-                Map<String, Object> genreProperties = new LinkedHashMap<>();
-                genreProperties.put("genreName", genre);
-                addVertex(vertices, "Genre", genreId, genreProperties);
-
-                edges.put(
-                        "has-genre:" + event.getId() + ":" + genreId,
-                        new ExpectedEdge(
-                                "HAS_GENRE",
-                                "event:" + event.getId(),
-                                genreId
-                        )
-                );
-            }
         }
 
         edges.put(
@@ -700,10 +683,14 @@ public class GraphProjectionService {
         );
 
         Set<String> createdEdgeIds = new LinkedHashSet<>();
-        Set<String> interestedEdgeIds = new LinkedHashSet<>();
 
         for (JsonNode action : source.actions()) {
             String actionType = action.path("action").asText();
+
+            if (!"CREATE".equalsIgnoreCase(actionType)) {
+                continue;
+            }
+
             String userId = action.path("userId").asText("");
             String eventId = action.path("eventId").asText("");
 
@@ -711,67 +698,23 @@ public class GraphProjectionService {
                 continue;
             }
 
-            if ("CREATE".equalsIgnoreCase(actionType)) {
-                String edgeId = "created-event:" + userId + ":" + eventId;
-                if (!createdEdgeIds.add(edgeId)) {
-                    continue;
-                }
-                edges.put(
-                        edgeId,
-                        new ExpectedEdge(
-                                "CREATED_EVENT",
-                                "user:" + userId,
-                                "event:" + eventId
-                        )
-                );
+            String edgeId = "created-event:" + userId + ":" + eventId;
+
+            if (!createdEdgeIds.add(edgeId)) {
                 continue;
             }
 
-            if ("VIEW".equalsIgnoreCase(actionType)) {
-                String edgeId = "interested-in:" + userId + ":" + eventId;
-                if (!interestedEdgeIds.add(edgeId)) {
-                    continue;
-                }
-                edges.put(
-                        edgeId,
-                        new ExpectedEdge(
-                                "INTERESTED_IN",
-                                "user:" + userId,
-                                "event:" + eventId
-                        )
-                );
-            }
+            edges.put(
+                    edgeId,
+                    new ExpectedEdge(
+                            "CREATED_EVENT",
+                            "user:" + userId,
+                            "event:" + eventId
+                    )
+            );
         }
 
         return new ExpectedGraph(vertices, edges, createdEdgeIds.size());
-    }
-
-    private static List<String> genresOf(Event event) {
-        if (event.getGenres() != null && !event.getGenres().isEmpty()) {
-            return event.getGenres().stream()
-                    .filter(genre -> genre != null && !genre.isBlank())
-                    .map(String::trim)
-                    .distinct()
-                    .toList();
-        }
-
-        if (event.getCategory() != null && !event.getCategory().isBlank()) {
-            return List.of(event.getCategory().trim());
-        }
-
-        return List.of();
-    }
-
-    private static String genreStableId(String genre) {
-        String normalized = genre.trim().toLowerCase(java.util.Locale.ROOT);
-        normalized = normalized.replaceAll("[^\\p{L}\\p{N}]+", "-");
-        while (normalized.startsWith("-")) {
-            normalized = normalized.substring(1);
-        }
-        while (normalized.endsWith("-")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        return "genre:" + normalized;
     }
 
     private void addNamedVertex(
