@@ -31,8 +31,8 @@ public class UserSettings {
     private int maxResultsPerPage;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 16, columnDefinition = "varchar(16) not null default 'LIGHT'")
-    private Theme theme = Theme.LIGHT;
+    @Column(nullable = false, length = 16, columnDefinition = "varchar(16) not null default 'DARK'")
+    private Theme theme = Theme.DARK;
 
     @Column(nullable = false)
     private LocalDateTime lastUpdated;
@@ -40,7 +40,7 @@ public class UserSettings {
     public UserSettings() {
         this.notificationsEnabled = true;
         this.maxResultsPerPage = 20;
-        this.theme = Theme.LIGHT;
+        this.theme = Theme.DARK;
         this.lastUpdated = LocalDateTime.now();
     }
 
@@ -65,7 +65,7 @@ public class UserSettings {
     public void setMaxResultsPerPage(int maxResultsPerPage) { this.maxResultsPerPage = maxResultsPerPage; }
 
     public Theme getTheme() { return theme; }
-    public void setTheme(Theme theme) { this.theme = theme == null ? Theme.LIGHT : theme; }
+    public void setTheme(Theme theme) { this.theme = theme == null ? Theme.DARK : theme; }
 
     public LocalDateTime getLastUpdated() { return lastUpdated; }
     public void setLastUpdated(LocalDateTime lastUpdated) { this.lastUpdated = lastUpdated; }

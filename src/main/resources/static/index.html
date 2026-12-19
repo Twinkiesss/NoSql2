@@ -23,23 +23,36 @@
             --readonly-bg: #f2f2f2;
             --readonly-text: #666666;
             --shadow: 0 1px 3px rgba(0,0,0,.1);
+            --btn-primary-bg: #587c9e;
+            --btn-primary-hover: #4a6b89;
+            --btn-danger-bg: #a3605a;
+            --btn-danger-hover: #8d514c;
+            --btn-success-bg: #578b6c;
+            --btn-success-hover: #48765b;
         }
         body[data-theme="dark"] {
-            --bg: #14181d;
-            --card-bg: #1e242b;
-            --text: #e6e9ec;
-            --muted: #8b949e;
-            --border: #2b333c;
-            --border-soft: #262d35;
-            --row-hover: #232a32;
-            --th-bg: #232a32;
-            --form-bg: #1a2027;
-            --label: #b6c0c9;
-            --input-bg: #171d23;
-            --input-border: #333c46;
-            --readonly-bg: #232a32;
-            --readonly-text: #b6c0c9;
-            --shadow: 0 1px 3px rgba(0,0,0,.5);
+            color-scheme: dark;
+            --bg: #101419;
+            --card-bg: #1b222b;
+            --text: #e8edf2;
+            --muted: #8d98a5;
+            --border: #2c3642;
+            --border-soft: #25303b;
+            --row-hover: #222c37;
+            --th-bg: #202a34;
+            --form-bg: #161d25;
+            --label: #b9c4cf;
+            --input-bg: #131a21;
+            --input-border: #364350;
+            --readonly-bg: #222c37;
+            --readonly-text: #b9c4cf;
+            --shadow: 0 4px 16px rgba(0,0,0,.45);
+            --btn-primary-bg: #3f607c;
+            --btn-primary-hover: #4a6f8f;
+            --btn-danger-bg: #754645;
+            --btn-danger-hover: #875250;
+            --btn-success-bg: #3d6650;
+            --btn-success-hover: #47755b;
         }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); transition: background .2s, color .2s; }
         header { background: #2c3e50; color: #fff; padding: 16px 24px; }
@@ -48,8 +61,8 @@
         .user-actions { display: flex; align-items: center; gap: 12px; font-size: 13px; }
         .user-actions button { background: #465867; color: #fff; border: none; border-radius: 4px; padding: 6px 10px; cursor: pointer; }
         .user-actions button:hover { background: #566a7b; }
-        .user-actions .logout-btn { background: #c0392b; }
-        .user-actions .logout-btn:hover { background: #e74c3c; }
+        .user-actions .logout-btn { background: #7a4c4a; }
+        .user-actions .logout-btn:hover { background: #8c5956; }
         .role-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; background: #f39c12; color: #1b1b1b; font-size: 11px; font-weight: 700; text-transform: uppercase; }
         .role-badge.user { background: #3498db; color: #fff; }
         nav { display: flex; gap: 4px; background: #34495e; padding: 0 max(24px, calc((100% - 1068px) / 2)); }
@@ -69,11 +82,14 @@
         .badge-confirmed { background: #d1ecf1; color: #0c5460; }
         .badge-completed { background: #d4edda; color: #155724; }
         .badge-cancelled { background: #f8d7da; color: #721c24; }
-        .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; transition: opacity .15s; }
-        .btn:hover { opacity: .85; }
-        .btn-primary { background: #3498db; color: #fff; }
-        .btn-danger { background: #e74c3c; color: #fff; }
-        .btn-success { background: #27ae60; color: #fff; }
+        .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; color: #fff; transition: background .15s, opacity .15s; }
+        .btn:hover { opacity: .92; }
+        .btn-primary { background: var(--btn-primary-bg); color: #fff; }
+        .btn-primary:hover { background: var(--btn-primary-hover); }
+        .btn-danger { background: var(--btn-danger-bg); color: #fff; }
+        .btn-danger:hover { background: var(--btn-danger-hover); }
+        .btn-success { background: var(--btn-success-bg); color: #fff; }
+        .btn-success:hover { background: var(--btn-success-hover); }
         .btn-sm { padding: 5px 12px; font-size: 12px; }
         .actions { display: flex; gap: 6px; }
         .empty { padding: 40px; text-align: center; color: var(--muted); }
@@ -126,16 +142,39 @@
         .auth-card h2 { font-size: 20px; margin-bottom: 16px; text-align: center; }
         .auth-tabs { display: flex; gap: 6px; margin-bottom: 20px; }
         .auth-tabs button { flex: 1; padding: 9px; border: 1px solid var(--input-border); background: var(--form-bg); border-radius: 5px; cursor: pointer; color: var(--text); }
-        .auth-tabs button.active { background: #3498db; color: #fff; border-color: #3498db; }
+        .auth-tabs button.active { background: var(--btn-primary-bg); color: #fff; border-color: var(--btn-primary-bg); }
         .auth-form { display: flex; flex-direction: column; gap: 8px; }
         .auth-form label { font-size: 12px; font-weight: 600; color: var(--label); }
         .auth-form input { padding: 9px 10px; border: 1px solid var(--input-border); border-radius: 5px; font-size: 14px; background: var(--input-bg); color: var(--text); }
-        .auth-form button { margin-top: 6px; padding: 10px; border: none; border-radius: 5px; background: #3498db; color: #fff; font-weight: 600; cursor: pointer; }
+        .auth-form button { margin-top: 6px; padding: 10px; border: none; border-radius: 5px; background: var(--btn-primary-bg); color: #fff; font-weight: 600; cursor: pointer; }
+        .auth-form button:hover { background: var(--btn-primary-hover); }
         .auth-error { min-height: 20px; margin-top: 12px; color: #e74c3c; font-size: 13px; text-align: center; }
         .input-readonly { background: var(--readonly-bg); color: var(--readonly-text); }
+        .recommendations-content, .components-content { padding: 16px 20px; display: grid; gap: 12px; }
+        .rec-hint { font-size: 13px; color: var(--muted); }
+        .rec-card { background: var(--form-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+        .rec-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+        .rec-card-title { font-weight: 600; font-size: 14px; }
+        .rec-meta { font-size: 12px; color: var(--muted); }
+        .rec-reason { font-size: 12px; color: var(--label); }
+        .rec-genres, .genre-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+        .genre-badge { background: rgba(52,152,219,.14); color: #2471a3; border: 1px solid rgba(52,152,219,.28); padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+        .genre-badge.component { background: rgba(142,68,173,.12); color: #7d3c98; border-color: rgba(142,68,173,.28); }
+        body[data-theme="dark"] .genre-badge { background: rgba(93,173,226,.14); color: #9fc9e8; border-color: rgba(93,173,226,.28); }
+        body[data-theme="dark"] .genre-badge.component { background: rgba(187,143,206,.14); color: #c9a6db; border-color: rgba(187,143,206,.28); }
+        .rec-score { background: #27ae60; color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+        .component-card { background: var(--form-bg); border: 1px solid var(--border); border-left: 4px solid #3498db; border-radius: 8px; padding: 12px 14px; }
+        .component-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .component-title { font-weight: 700; font-size: 14px; }
+        .component-counts { font-size: 12px; color: var(--muted); }
+        .component-section-label { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--label); }
+        .component-books { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
+        .component-book { background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+        .component-book-title { font-weight: 600; font-size: 13px; }
+        .component-empty-book { font-size: 12px; color: var(--muted); font-style: italic; }
     </style>
 </head>
-<body>
+<body data-theme="dark">
 <div id="auth-screen" class="auth-screen">
     <div class="auth-card">
         <h2>Вход</h2>
@@ -190,6 +229,7 @@
 <div id="app-content" hidden>
     <nav>
         <button class="active" onclick="showSection('events', this)">Каталог</button>
+        <button id="nav-recommendations" onclick="showSection('recommendations', this)">Рекомендации</button>
         <button id="nav-orders" onclick="showSection('orders', this)">Мои заказы</button>
         <button id="nav-temp" onclick="showSection('temp', this)">Временные заявки</button>
         <button id="nav-stats" onclick="showSection('stats', this)" hidden>Статистика</button>
@@ -216,6 +256,10 @@
                     <div class="form-group">
                         <label for="event-category">Категория</label>
                         <input id="event-category" maxlength="255" required />
+                    </div>
+                    <div class="form-group wide">
+                        <label for="event-genres">Жанры (через запятую)</label>
+                        <input id="event-genres" maxlength="500" placeholder="роман, классика, драма" />
                     </div>
                     <div class="form-group">
                         <label for="event-copies">Копий</label>
@@ -269,6 +313,28 @@
                     </select>
                 </div>
                 <div id="book-details" class="form-message"></div>
+            </div>
+        </div>
+
+        <!-- RECOMMENDATIONS -->
+        <div id="recommendations" class="section">
+            <div class="card">
+                <div class="card-header">
+                    <h2>Рекомендации по жанровым компонентам</h2>
+                    <button class="btn btn-primary" onclick="loadRecommendations()">Обновить</button>
+                </div>
+                <div id="recommendations-content" class="recommendations-content">
+                    <div class="empty">Откройте несколько книг в каталоге, чтобы получить рекомендации по жанрам.</div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <h2>Компоненты связности по жанрам</h2>
+                    <button class="btn btn-primary" onclick="loadRecommendations()">Обновить</button>
+                </div>
+                <div id="components-content" class="components-content">
+                    <div class="empty">Загружаем компоненты связности...</div>
+                </div>
             </div>
         </div>
 
@@ -489,6 +555,7 @@
         document.getElementById(id).classList.add('active');
         btn.classList.add('active');
         if (id === 'events') { loadEvents(); populateCategoryFilter(); }
+        if (id === 'recommendations') loadRecommendations();
         if (id === 'orders') loadOrders();
         if (id === 'temp') loadTempRequests();
         if (id === 'stats') loadGlobalStatistics();
@@ -537,7 +604,7 @@
     }
 
     function applyTheme(theme) {
-        const value = theme === 'DARK' ? 'DARK' : 'LIGHT';
+        const value = theme === 'LIGHT' ? 'LIGHT' : 'DARK';
         document.body.dataset.theme = value === 'DARK' ? 'dark' : 'light';
         const button = document.getElementById('theme-toggle');
         if (button) button.textContent = value === 'DARK' ? 'Светлая тема' : 'Тёмная тема';
@@ -550,14 +617,14 @@
 
     async function loadProfileTheme() {
         const local = sessionStorage.getItem(THEME_STORAGE_KEY);
-        if (local) applyTheme(local);
+        applyTheme(local || 'DARK');
         if (!currentUser) return;
         try {
             const saved = await api(`/api/settings/${currentUser.userId}/theme`);
             applyTheme(saved.theme);
             sessionStorage.setItem(THEME_STORAGE_KEY, saved.theme);
         } catch (error) {
-            applyTheme(local || 'LIGHT');
+            applyTheme(local || 'DARK');
         }
     }
 
@@ -846,6 +913,10 @@
         const description = document.getElementById('event-description').value.trim();
         const author = document.getElementById('event-author').value.trim();
         const category = document.getElementById('event-category').value.trim();
+        const genresRaw = document.getElementById('event-genres').value;
+        const genres = genresRaw.split(',')
+            .map(value => value.trim())
+            .filter(Boolean);
         const copiesValue = document.getElementById('event-copies').value;
         const availableCopies = Number(copiesValue);
         const submitButton = form.querySelector('button[type="submit"]');
@@ -867,11 +938,17 @@
             await api('/api/events', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title, description, author, category, availableCopies })
+                body: JSON.stringify({ title, description, author, category, availableCopies, genres })
             });
             form.reset();
             document.getElementById('event-copies').value = '1';
-            showEventFormMessage('Книга добавлена в каталог', 'success');
+            await syncGraphProjection();
+            showEventFormMessage(
+                genres.length
+                    ? 'Книга добавлена в каталог и в жанровую компоненту'
+                    : 'Книга добавлена в каталог',
+                'success'
+            );
             await loadEvents();
             populateCategoryFilter();
         } catch (error) {
@@ -898,13 +975,18 @@
         let viewCount = book.viewCount;
         try {
             viewCount = await api(`/api/events/${id}/views`, { method: 'POST' });
+            refreshRecommendationsAfterView();
         } catch (error) {
             // просмотр не критичен — карточку всё равно показываем
         }
+        const genreText = Array.isArray(book.genres) && book.genres.length
+            ? `<div class="rec-genres" style="margin-top:6px">${book.genres.map(g =>
+                `<span class="genre-badge">${esc(g)}</span>`).join('')}</div>`
+            : '';
         box.className = 'form-message success';
         box.innerHTML = `<strong>${esc(book.title)}</strong> &mdash; ${esc(book.author)}, ${esc(book.category)}. ` +
             `Копий: ${book.availableCopies}, просмотров: ${viewCount}. ` +
-            `<small>${esc(book.description || '')}</small>`;
+            `<small>${esc(book.description || '')}</small>${genreText}`;
         // обновляем число просмотров в строке таблицы без полной перезагрузки
         const row = btn ? btn.closest('tr') : null;
         if (row) {
@@ -916,7 +998,189 @@
     async function deleteEvent(id) {
         if (!confirm('Удалить книгу из каталога?')) return;
         await api(`/api/events/${id}`, { method: 'DELETE' });
-        loadEvents();
+        await syncGraphProjection();
+        await loadEvents();
+        populateCategoryFilter();
+    }
+
+    async function syncGraphProjection() {
+        if (!isAdminUser()) return false;
+        try {
+            await api('/api/graph/sync', { method: 'POST' });
+            return true;
+        } catch (error) {
+            console.warn('Не удалось синхронизировать граф:', error);
+            return false;
+        }
+    }
+
+    function refreshRecommendationsAfterView() {
+        const refreshIfOpen = () => {
+            const section = document.getElementById('recommendations');
+            if (section && section.classList.contains('active')) {
+                loadRecommendations();
+            }
+        };
+        if (isAdminUser()) {
+            syncGraphProjection().then(refreshIfOpen);
+        } else {
+            // Для читателя граф обновляется фоновой автосинхронизацией (debounce ~1.5 c).
+            setTimeout(refreshIfOpen, 2200);
+            setTimeout(refreshIfOpen, 4500);
+        }
+    }
+
+    function genreStableId(genre) {
+        let normalized = String(genre || '').trim().toLowerCase();
+        normalized = normalized.replace(/[^\p{L}\p{N}]+/gu, '-');
+        normalized = normalized.replace(/^-+|-+$/g, '');
+        return normalized ? `genre:${normalized}` : null;
+    }
+
+    function renderGenreBadges(genres, extraClass) {
+        const list = Array.isArray(genres) ? genres.filter(Boolean) : [];
+        if (!list.length) return '';
+        return list.map(genre =>
+            `<span class="genre-badge ${extraClass || ''}">${esc(genre)}</span>`
+        ).join('');
+    }
+
+    function renderRecommendations(recs) {
+        const box = document.getElementById('recommendations-content');
+        if (recs && recs.__error) {
+            box.innerHTML = `<div class="empty">Не удалось загрузить рекомендации: ${esc(recs.__error.message || 'ошибка')}</div>`;
+            return;
+        }
+        if (!Array.isArray(recs) || !recs.length) {
+            box.innerHTML = '<div class="empty">Пока нет рекомендаций. Откройте книгу в каталоге — рекомендации построятся по книге, которую вы открывали чаще всего. Если вы уже открывали книгу, возможно, в её компоненте пока нет других книг: добавьте книгу с тем же жанром (книги без жанров попадают в общую компоненту «Без жанра»).</div>';
+            return;
+        }
+        box.innerHTML = `
+            <div class="rec-hint">Рекомендации строятся по книге, которую вы открывали чаще всего: определяется её жанровая компонента, и вам показываются другие книги из этой компоненты. Книги с общим жанром попадают в одну компоненту.</div>
+            ${recs.map(rec => {
+                const allGenres = Array.isArray(rec.genres) ? rec.genres : [];
+                const matchedGenres = Array.isArray(rec.matchedGenres) ? rec.matchedGenres : [];
+                const reason = !allGenres.length
+                    ? 'без жанров'
+                    : (matchedGenres.length
+                        ? esc(matchedGenres[0])
+                        : 'в одной компоненте');
+                return `
+                    <div class="rec-card">
+                        <div class="rec-card-head">
+                            <span class="rec-card-title">${esc(rec.title || 'Без названия')}</span>
+                            <span class="rec-score">совпадений: ${rec.score}</span>
+                        </div>
+                        <div class="rec-meta">${esc(rec.author || '')}${rec.category ? ' · ' + esc(rec.category) : ''}</div>
+                        <div class="rec-genres">${renderGenreBadges(allGenres)}</div>
+                        <div class="rec-reason">т.к. ${reason}</div>
+                    </div>
+                `;
+            }).join('')}
+        `;
+    }
+
+    function renderComponents(components, events) {
+        const box = document.getElementById('components-content');
+        if (components && components.__error) {
+            box.innerHTML = `<div class="empty">Не удалось загрузить компоненты связности: ${esc(components.__error.message || 'ошибка')}</div>`;
+            return;
+        }
+        if (!Array.isArray(components) || !components.length) {
+            box.innerHTML = '<div class="empty">В графе пока нет жанровых компонент. Добавьте книгу с жанрами в каталоге.</div>';
+            return;
+        }
+
+        const eventsByStableId = new Map();
+        const genreNameByStableId = new Map();
+        (Array.isArray(events) ? events : []).forEach(event => {
+            eventsByStableId.set(`event:${event.id}`, event);
+            (Array.isArray(event.genres) ? event.genres : []).forEach(genre => {
+                const stableId = genreStableId(genre);
+                if (stableId && !genreNameByStableId.has(stableId)) {
+                    genreNameByStableId.set(stableId, genre);
+                }
+            });
+        });
+
+        const genreDisplayName = stableId => {
+            if (genreNameByStableId.has(stableId)) return genreNameByStableId.get(stableId);
+            const raw = stableId.startsWith('genre:') ? stableId.slice('genre:'.length) : stableId;
+            return raw.replace(/-/g, ' ');
+        };
+
+        const ordered = [...components].sort((left, right) => {
+            const leftBooks = left.vertices.filter(vertex => vertex.startsWith('event:')).length;
+            const rightBooks = right.vertices.filter(vertex => vertex.startsWith('event:')).length;
+            if (rightBooks !== leftBooks) return rightBooks - leftBooks;
+            return String(left.componentId).localeCompare(String(right.componentId));
+        });
+
+        box.innerHTML = ordered.map((component, index) => {
+            const bookVertices = component.vertices
+                .filter(vertex => vertex.startsWith('event:'))
+                .sort((left, right) => {
+                    const leftTitle = (eventsByStableId.get(left) || {}).title || left;
+                    const rightTitle = (eventsByStableId.get(right) || {}).title || right;
+                    return String(leftTitle).localeCompare(String(rightTitle), 'ru');
+                });
+            const genreVertices = component.vertices.filter(vertex => vertex.startsWith('genre:'));
+            const genres = genreVertices.map(genreDisplayName).sort((a, b) => a.localeCompare(b, 'ru'));
+
+            const booksHtml = bookVertices.length
+                ? `<div class="component-books">${bookVertices.map(vertex => {
+                    const event = eventsByStableId.get(vertex);
+                    const title = event ? event.title : vertex.slice('event:'.length);
+                    const bookGenres = event && Array.isArray(event.genres) && event.genres.length
+                        ? event.genres
+                        : [];
+                    return `
+                        <div class="component-book">
+                            <div class="component-book-title">${esc(title || 'Без названия')}</div>
+                            <div class="genre-badges">${bookGenres.length
+                                ? renderGenreBadges(bookGenres)
+                                : '<span class="component-empty-book">жанры не указаны</span>'}</div>
+                        </div>
+                    `;
+                }).join('')}</div>`
+                : '<div class="component-empty-book" style="margin-top:8px">В компоненте нет книг</div>';
+
+            const isNoGenreComponent = component.componentId === 'no-genre'
+                || (genreVertices.length === 0 && bookVertices.length > 0);
+
+            return `
+                <div class="component-card">
+                    <div class="component-head">
+                        <span class="component-title">${isNoGenreComponent ? 'Компонента «Без жанра»' : `Компонента ${index + 1}`}</span>
+                        <span class="component-counts">книг: ${bookVertices.length} · жанров: ${genres.length}</span>
+                    </div>
+                    <div class="component-section-label">Жанры компоненты</div>
+                    <div class="genre-badges" style="margin-top:6px">${genres.length
+                        ? renderGenreBadges(genres, 'component')
+                        : '<span class="component-empty-book">нет жанров</span>'}</div>
+                    <div class="component-section-label">Книги компоненты</div>
+                    ${booksHtml}
+                </div>
+            `;
+        }).join('');
+    }
+
+    async function loadRecommendations() {
+        if (!currentUser) return;
+        const recBox = document.getElementById('recommendations-content');
+        const componentsBox = document.getElementById('components-content');
+        recBox.innerHTML = '<div class="empty">Загружаем рекомендации...</div>';
+        componentsBox.innerHTML = '<div class="empty">Загружаем компоненты связности...</div>';
+
+        const token = encodeURIComponent(currentUser.userId);
+        const [recsResult, componentsResult, events] = await Promise.all([
+            api(`/api/graph/recommendations/${token}`).catch(error => ({ __error: error })),
+            api('/api/graph/genre-components').catch(error => ({ __error: error })),
+            api('/api/events').catch(() => [])
+        ]);
+
+        renderRecommendations(recsResult);
+        renderComponents(componentsResult, events);
     }
 
     // --- ORDERS ---

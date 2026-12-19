@@ -325,6 +325,293 @@ class GraphServiceIntegrationTest {
         assertEquals(0L, statistics.get("benchmarkEdges"));
     }
 
+    @Test
+    void synchronizeBuildsDedupedGenreProjectionAndReconcileTracksGenreElements() {
+        event1.setGenres(List.of("Drama", "drama", "classic"));
+        event2.setGenres(List.of("drama", "fantasy", "fantasy"));
+        events = List.of(event1, event2);
+
+        Map<String, Object> result = projectionService.synchronize();
+
+        assertEquals("synchronized", result.get("status"));
+        assertEquals(16L, result.get("vertices"));
+        assertEquals(16L, result.get("edges"));
+        assertEquals(16, result.get("createdVertices"));
+        assertEquals(16, result.get("createdEdges"));
+        assertEquals(3L, graph.traversal().V().hasLabel("Genre").count().next());
+        assertEquals(4L, graph.traversal().E().hasLabel("HAS_GENRE").count().next());
+        assertEquals(
+                1L,
+                graph.traversal().V().has("stableId", "genre:drama").count().next()
+        );
+
+        Map<String, Object> reconcile = projectionService.reconcile();
+        assertEquals("consistent", reconcile.get("status"));
+        assertEquals(true, reconcile.get("consistent"));
+        assertEquals(16, reconcile.get("expectedVertices"));
+        assertEquals(16, reconcile.get("actualVertices"));
+        assertEquals(16, reconcile.get("expectedEdges"));
+        assertEquals(16, reconcile.get("actualEdges"));
+
+        Map<String, Object> secondSync = projectionService.synchronize();
+        assertEquals(0, secondSync.get("createdVertices"));
+        assertEquals(0, secondSync.get("updatedVertices"));
+        assertEquals(0, secondSync.get("createdEdges"));
+        assertEquals(0, secondSync.get("deletedEdges"));
+        assertEquals(16L, secondSync.get("vertices"));
+        assertEquals(16L, secondSync.get("edges"));
+        assertEquals(true, projectionService.reconcile().get("consistent"));
+
+        graph.traversal().E().has("stableId", "has-genre:event-1:genre:classic").drop().iterate();
+        graph.traversal().V().has("stableId", "genre:fantasy").drop().iterate();
+        graph.tx().commit();
+        Map<String, Object> drifted = projectionService.reconcile();
+        assertEquals(false, drifted.get("consistent"));
+        assertEquals(2, drifted.get("missingEdgeCount"));
+        assertEquals(1, drifted.get("missingVertexCount"));
+
+        projectionService.synchronize();
+        Map<String, Object> repaired = projectionService.reconcile();
+        assertEquals(true, repaired.get("consistent"));
+        assertEquals(16, repaired.get("actualVertices"));
+        assertEquals(16, repaired.get("actualEdges"));
+    }
+
+    @Test
+    void genreComponentsGroupBooksSharingOrChainingGenres() {
+        Event event3 = new Event("Book Three", "Description", "Author Three", "Category", 2);
+        event3.setId("event-3");
+        event3.setCreatedAt(LocalDateTime.of(2026, 1, 5, 12, 0));
+        Event event4 = new Event("Book Four", "Description", "Author Four", "Category", 1);
+        event4.setId("event-4");
+        event4.setCreatedAt(LocalDateTime.of(2026, 1, 6, 12, 0));
+
+        event1.setGenres(List.of("drama"));
+        event2.setGenres(List.of("drama", "classic"));
+        event3.setGenres(List.of("classic", "fantasy"));
+        event4.setGenres(List.of("science"));
+        events = List.of(event1, event2, event3, event4);
+        actions = List.of();
+
+        projectionService.synchronize();
+
+        List<GraphQueryService.ComponentResponse> components =
+                queryService.genreComponents();
+        assertEquals(2, components.size());
+
+        GraphQueryService.ComponentResponse mainComponent = components.stream()
+                .filter(component -> component.vertices().contains("event:event-1"))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(mainComponent.vertices().contains("event:event-2"));
+        assertTrue(mainComponent.vertices().contains("event:event-3"));
+        assertTrue(mainComponent.vertices().contains("genre:drama"));
+        assertTrue(mainComponent.vertices().contains("genre:classic"));
+        assertTrue(mainComponent.vertices().contains("genre:fantasy"));
+        assertFalse(mainComponent.vertices().contains("event:event-4"));
+        assertEquals(mainComponent.vertices().size(), mainComponent.size());
+
+        GraphQueryService.ComponentResponse scienceComponent = components.stream()
+                .filter(component -> component.vertices().contains("event:event-4"))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(scienceComponent.vertices().contains("genre:science"));
+        assertEquals(2, scienceComponent.size());
+
+        assertEquals(
+                components.size(),
+                queryService.genreConnectedComponents().size()
+        );
+
+        GraphQueryService limited = new GraphQueryService(provider, guard, 1);
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                limited::genreComponents
+        );
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, exception.getStatusCode());
+    }
+
+    @Test
+    void recommendationsSuggestBooksFromGenreComponentsOfViewedBooks() {
+        Event event3 = new Event("Book Three", "Description", "Author Three", "Category", 2);
+        event3.setId("event-3");
+        event3.setCreatedAt(LocalDateTime.of(2026, 1, 5, 12, 0));
+        Event event4 = new Event("Book Four", "Description", "Author Four", "Category", 1);
+        event4.setId("event-4");
+        event4.setCreatedAt(LocalDateTime.of(2026, 1, 6, 12, 0));
+
+        event1.setGenres(List.of("drama", "classic"));
+        event2.setGenres(List.of("drama", "classic", "adventure"));
+        event3.setGenres(List.of("adventure", "fantasy"));
+        event4.setGenres(List.of("science"));
+        events = List.of(event1, event2, event3, event4);
+
+        ObjectNode viewAction = new ObjectMapper().createObjectNode();
+        viewAction.put("_id", "action-view-1");
+        viewAction.put("type", "action");
+        viewAction.put("action", "VIEW");
+        viewAction.put("userId", "reader");
+        viewAction.put("eventId", "event-1");
+        viewAction.put("changedAt", "2026-01-07T12:00:00");
+        actions = List.of(viewAction);
+
+        projectionService.synchronize();
+
+        assertTrue(graph.traversal()
+                .V()
+                .has("stableId", "user:reader")
+                .out("INTERESTED_IN")
+                .has("stableId", "event:event-1")
+                .hasNext());
+
+        List<GraphQueryService.RecommendationResponse> recommendations =
+                queryService.recommendations("reader");
+
+        assertEquals(2, recommendations.size());
+        GraphQueryService.RecommendationResponse direct = recommendations.stream()
+                .filter(recommendation -> recommendation.stableId().equals("event:event-2"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(2, direct.score());
+        assertEquals(List.of("classic", "drama"), direct.matchedGenres());
+        assertEquals(List.of("adventure", "classic", "drama"), direct.genres());
+        assertEquals("Book Two", direct.title());
+        assertEquals("event-2", direct.sourceId());
+
+        GraphQueryService.RecommendationResponse transitive = recommendations.stream()
+                .filter(recommendation -> recommendation.stableId().equals("event:event-3"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(1, transitive.score());
+        assertTrue(transitive.matchedGenres().isEmpty());
+        assertEquals(List.of("adventure", "fantasy"), transitive.genres());
+
+        assertFalse(recommendations.stream()
+                .anyMatch(recommendation -> recommendation.stableId().equals("event:event-1")));
+        assertFalse(recommendations.stream()
+                .anyMatch(recommendation -> recommendation.stableId().equals("event:event-4")));
+
+        assertTrue(queryService.recommendations("admin").isEmpty());
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> queryService.recommendations("missing")
+        );
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+    }
+
+    @Test
+    void recommendationsUseOnlyMostViewedBookComponent() {
+        Event event3 = new Event("Book Three", "Description", "Author Three", "Category", 2);
+        event3.setId("event-3");
+        event3.setCreatedAt(LocalDateTime.of(2026, 1, 5, 12, 0));
+        Event event4 = new Event("Book Four", "Description", "Author Four", "Category", 1);
+        event4.setId("event-4");
+        event4.setCreatedAt(LocalDateTime.of(2026, 1, 6, 12, 0));
+        Event event5 = new Event("Book Five", "Description", "Author Five", "Category", 1);
+        event5.setId("event-5");
+        event5.setCreatedAt(LocalDateTime.of(2026, 1, 7, 12, 0));
+
+        event1.setGenres(List.of("drama"));
+        event2.setGenres(List.of("science"));
+        event3.setGenres(List.of("drama"));
+        event4.setGenres(List.of("science"));
+        event5.setGenres(List.of("drama"));
+        events = List.of(event1, event2, event3, event4, event5);
+
+        ObjectMapper mapper = new ObjectMapper();
+        List<JsonNode> viewActions = new java.util.ArrayList<>();
+        for (int i = 1; i <= 2; i++) {
+            ObjectNode view = mapper.createObjectNode();
+            view.put("_id", "view-event-1-" + i);
+            view.put("type", "action");
+            view.put("action", "VIEW");
+            view.put("userId", "reader");
+            view.put("eventId", "event-1");
+            view.put("changedAt", "2026-01-08T10:0" + i + ":00");
+            viewActions.add(view);
+        }
+        for (int i = 1; i <= 3; i++) {
+            ObjectNode view = mapper.createObjectNode();
+            view.put("_id", "view-event-2-" + i);
+            view.put("type", "action");
+            view.put("action", "VIEW");
+            view.put("userId", "reader");
+            view.put("eventId", "event-2");
+            view.put("changedAt", "2026-01-09T11:0" + i + ":00");
+            viewActions.add(view);
+        }
+        actions = viewActions;
+
+        projectionService.synchronize();
+
+        assertEquals(
+                3,
+                ((Number) graph.traversal()
+                        .V()
+                        .has("stableId", "user:reader")
+                        .outE("INTERESTED_IN")
+                        .has("stableId", "interested-in:reader:event-2")
+                        .values("viewCount")
+                        .next()).intValue()
+        );
+        assertEquals(
+                2,
+                ((Number) graph.traversal()
+                        .V()
+                        .has("stableId", "user:reader")
+                        .outE("INTERESTED_IN")
+                        .has("stableId", "interested-in:reader:event-1")
+                        .values("viewCount")
+                        .next()).intValue()
+        );
+        assertEquals(true, projectionService.reconcile().get("consistent"));
+
+        List<GraphQueryService.RecommendationResponse> recommendations =
+                queryService.recommendations("reader");
+        assertEquals(1, recommendations.size());
+        assertEquals("event:event-4", recommendations.get(0).stableId());
+        assertEquals(List.of("science"), recommendations.get(0).matchedGenres());
+        assertFalse(recommendations.stream()
+                .anyMatch(recommendation -> recommendation.stableId().equals("event:event-3")));
+        assertFalse(recommendations.stream()
+                .anyMatch(recommendation -> recommendation.stableId().equals("event:event-5")));
+    }
+
+    @Test
+    void booksWithoutGenresShareOneNoGenreComponentAndRecommendEachOther() {
+        event1.setGenres(List.of());
+        event2.setGenres(List.of());
+        events = List.of(event1, event2);
+
+        ObjectNode viewAction = new ObjectMapper().createObjectNode();
+        viewAction.put("_id", "action-view-no-genre");
+        viewAction.put("type", "action");
+        viewAction.put("action", "VIEW");
+        viewAction.put("userId", "reader");
+        viewAction.put("eventId", "event-1");
+        actions = List.of(viewAction);
+
+        projectionService.synchronize();
+
+        List<GraphQueryService.ComponentResponse> components =
+                queryService.genreComponents();
+        assertEquals(1, components.size());
+        GraphQueryService.ComponentResponse noGenre = components.get(0);
+        assertEquals("no-genre", noGenre.componentId());
+        assertEquals(2, noGenre.size());
+        assertTrue(noGenre.vertices().contains("event:event-1"));
+        assertTrue(noGenre.vertices().contains("event:event-2"));
+
+        List<GraphQueryService.RecommendationResponse> recommendations =
+                queryService.recommendations("reader");
+        assertEquals(1, recommendations.size());
+        assertEquals("event:event-2", recommendations.get(0).stableId());
+        assertEquals(1, recommendations.get(0).score());
+        assertTrue(recommendations.get(0).matchedGenres().isEmpty());
+        assertTrue(recommendations.get(0).genres().isEmpty());
+    }
+
     private static final class TestGraphProvider extends JanusGraphProvider {
         private final JanusGraph testGraph;
 

@@ -66,6 +66,33 @@ public class GraphController {
         );
     }
 
+    // Genre-based recommendations for current user or selected user
+
+    @GetMapping("/recommendations/{userId}")
+    public ResponseEntity<List<GraphQueryService.RecommendationResponse>> recommendations(
+            @PathVariable String userId,
+            Authentication authentication
+    ) {
+        boolean isAdmin = authentication.getAuthorities()
+                .stream()
+                .anyMatch(authority ->
+                        authority.getAuthority().equals("ROLE_ADMIN")
+                );
+
+        boolean isOwner = authentication.getName()
+                .equalsIgnoreCase(userId);
+
+        if (!isAdmin && !isOwner) {
+            throw new AccessDeniedException(
+                    "You can only view your own recommendations"
+            );
+        }
+
+        return ResponseEntity.ok(
+                queryService.recommendations(userId)
+        );
+    }
+
     // One-hop and two-hop neighbors
 
     @GetMapping("/neighbors")
@@ -118,6 +145,17 @@ public class GraphController {
 
         return ResponseEntity.ok(
                 queryService.connectedComponents()
+        );
+    }
+
+    // Connected components of the Event-Genre subgraph through TinkerPop GraphComputer
+
+    @GetMapping({"/genre-components", "/components/genres", "/components/genre"})
+    public ResponseEntity<List<GraphQueryService.ComponentResponse>>
+    genreComponents() {
+
+        return ResponseEntity.ok(
+                queryService.genreComponents()
         );
     }
 
